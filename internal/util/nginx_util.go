@@ -2,141 +2,203 @@ package util
 
 import (
 	"encoding/json"
-	"net/http"
+	"errors"
 	"fmt"
-	"io/ioutil"
-	"path/filepath"
-	"strings"
-	"regexp"
+	"io/fs"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
 )
 
-var nginxDir = "/etc/nginx/sites-enabled/"
+var (
+	nginxDir   = "/etc/nginx/sites-enabled"
+	gopanelDir = "/etc/nginx/gopanel"
+	phpSockets = "/run/php/php*-fpm.sock"
+
+	// Variables so that tests can run without nginx.
+	testNginx   = func() error { return run("nginx", "-t") }
+	reloadNginx = func() error {
+		if err := run("systemctl", "reload-or-restart", "nginx"); err != nil {
+			log.Println("systemctl could not reload nginx, signalling it directly:", err)
+			return run("nginx", "-s", "reload")
+		}
+		return nil
+	}
+
+	nginxMu sync.Mutex
+)
+
+const (
+	managedMarker = "# Managed by GoPanel"
+
+	// Sites written by earlier versions include this file. Nothing created it,
+	// which stopped nginx from starting, so applying any change repoints them.
+	legacyInclude = "include /etc/nginx/conf.d/redirects.conf;"
+)
+
+var (
+	siteNamePattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 .-]*$`)
+	domainPattern     = regexp.MustCompile(`^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
+	sitePathPattern   = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]+$`)
+	phpVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
+	phpSocketPattern  = regexp.MustCompile(`php([0-9]+\.[0-9]+)-fpm\.sock`)
+)
 
 type NginxSite struct {
 	SiteName   string   `json:"site_name"`
 	Domains    []string `json:"domains"`
 	Path       string   `json:"path"`
 	PHPVersion string   `json:"php_version"`
+
+	// Managed is false for configs written or extended by hand (or by certbot).
+	// Regenerating those would lose what was added, so the panel won't.
+	Managed bool `json:"managed"`
+	// Redirects reports whether the site loads the panel's redirects.
+	Redirects bool `json:"redirects"`
 }
 
-func ParseSiteConfig(filePath string) (NginxSite, error) {
-	var response NginxSite
+func (s NginxSite) sameSettings(o NginxSite) bool {
+	return s.SiteName == o.SiteName && s.Path == o.Path &&
+		s.PHPVersion == o.PHPVersion && slices.Equal(s.Domains, o.Domains)
+}
 
-	log.Println("Parsing NGINX configuration")
-
-
-	// Read the file content
-	data, err := ioutil.ReadFile(filePath)
-	if err != nil {
-		// http.Error(http.StatusInternalServerError, err)
-		return response, err
+func (s NginxSite) validate() error {
+	if !siteNamePattern.MatchString(s.SiteName) {
+		return fmt.Errorf("site name %q may only contain letters, digits, spaces, dots and dashes", s.SiteName)
 	}
-
-	// Simple parsing logic (customize this based on your configuration format)
-	lines := strings.Split(string(data), "\n")
-	response.SiteName = strings.ReplaceAll(filepath.Base(filePath), "_", " ")
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "server_name") {
-			line = strings.TrimPrefix(line, "server_name")
-			line = strings.TrimSuffix(line, ";")
-			line = strings.TrimSpace(line)
-			response.Domains = strings.Fields(line)
+	if len(s.Domains) == 0 {
+		return fmt.Errorf("%s: add at least one domain", s.SiteName)
+	}
+	for _, d := range s.Domains {
+		if !domainPattern.MatchString(d) {
+			return fmt.Errorf("%s: %q is not a valid domain", s.SiteName, d)
 		}
-		if strings.HasPrefix(line, "root") {
-			line = strings.TrimPrefix(line, "root")
-			line = strings.TrimSuffix(line, ";")
-			line = strings.TrimSpace(line)
-			response.Path = line
-		}
-		if strings.HasPrefix(line, "fastcgi_pass") {
-			re := regexp.MustCompile(`php([0-9]+\.[0-9]+)-fpm.sock`)
+	}
+	if !sitePathPattern.MatchString(s.Path) || filepath.Clean(s.Path) == "/" {
+		return fmt.Errorf("%s: root directory %q must be an absolute path without spaces or special characters", s.SiteName, s.Path)
+	}
+	if !phpVersionPattern.MatchString(s.PHPVersion) {
+		return fmt.Errorf("%s: choose a PHP version", s.SiteName)
+	}
+	return nil
+}
 
-			// Find the first match for the pattern in the line
-			matches := re.FindStringSubmatch(line)
-		
-			// Check if a match was found
-			if len(matches) > 1 {
-				// Return the captured version (second element in matches)
-				response.PHPVersion = matches[1]
+func redirectsInclude() string {
+	return "include " + filepath.Join(gopanelDir, "redirects.conf") + ";"
+}
+
+func parseSiteConfig(name, content string) NginxSite {
+	site := NginxSite{SiteName: strings.ReplaceAll(name, "_", " "), Domains: []string{}}
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		value, _, _ := strings.Cut(strings.Join(fields[1:], " "), ";")
+		switch fields[0] {
+		case "server_name":
+			// Certbot adds a second server block repeating the same names.
+			for _, d := range strings.Fields(value) {
+				if !slices.Contains(site.Domains, d) {
+					site.Domains = append(site.Domains, d)
+				}
+			}
+		case "root":
+			site.Path = value
+		case "fastcgi_pass":
+			if m := phpSocketPattern.FindStringSubmatch(value); m != nil {
+				site.PHPVersion = m[1]
 			}
 		}
 	}
 
-	return response, nil
+	site.Redirects = strings.Contains(content, redirectsInclude()) || strings.Contains(content, legacyInclude)
+	site.Managed = (strings.HasPrefix(content, managedMarker) || strings.Contains(content, legacyInclude)) &&
+		!strings.Contains(content, "ssl_certificate")
+	return site
 }
 
-// Handler function to list files in /etc/nginx/sites-available/
-func ListSites(w http.ResponseWriter, r *http.Request) {
+type siteFile struct {
+	path    string
+	content string
+	site    NginxSite
+}
 
-	var responses []NginxSite
-
-	files, err := ioutil.ReadDir(nginxDir)
+func readSites() ([]siteFile, error) {
+	entries, err := os.ReadDir(nginxDir)
 	if err != nil {
+		return nil, err
+	}
+	var files []siteFile
+	for _, entry := range entries {
+		path := filepath.Join(nginxDir, entry.Name())
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, siteFile{path, string(data), parseSiteConfig(entry.Name(), string(data))})
+	}
+	return files, nil
+}
+
+func ListSites(w http.ResponseWriter, r *http.Request) {
+	nginxMu.Lock()
+	files, err := readSites()
+	nginxMu.Unlock()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	for _, file := range files {
-		if !file.IsDir() {
-			filePath := filepath.Join(nginxDir, file.Name())
-			response, err := ParseSiteConfig(filePath)
-			if err != nil {
-				fmt.Printf("Error parsing file %s: %v\n", file.Name(), err)
-				continue
-			}
-			responses = append(responses, response)
-		}
+	sites := []NginxSite{}
+	for _, f := range files {
+		sites = append(sites, f.site)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(responses)
+	writeJSON(w, sites)
 }
 
+// ListPHPVersions lists the PHP versions with a running FPM service.
+func ListPHPVersions(w http.ResponseWriter, r *http.Request) {
+	versions := []string{}
+	sockets, _ := filepath.Glob(phpSockets)
+	for _, s := range sockets {
+		if m := phpSocketPattern.FindStringSubmatch(s); m != nil {
+			versions = append(versions, m[1])
+		}
+	}
+	writeJSON(w, versions)
+}
 
-func WriteNginxConf (sites []NginxSite) error {
-	RemoveAllFiles(nginxDir)
-
-
-	redirectsFilePath := "/etc/nginx/conf.d/domain-redirects.conf"
-
-    // Check if the file exists
-    if _, err := os.Stat(redirectsFilePath); os.IsNotExist(err) {
-        // File does not exist, so create it
-        file, err := os.Create(redirectsFilePath)
-        if err != nil {
-            fmt.Printf("Error creating file: %v\n", err)
-            return err
-        }
-        defer file.Close()
-        fmt.Println("File created successfully.")
-    } else {
-        fmt.Println("File already exists.")
-    }
-
-
-	for _, site := range sites {
-        // Replace spaces in SiteName with underscores
-        siteName := strings.ReplaceAll(site.SiteName, " ", "_")
-        
-        // Join domains with a comma
-        domains := strings.Join(site.Domains, " ")
-        
-        // Define the content of the configuration file
-        configContent := fmt.Sprintf(`
+func renderSite(site NginxSite) string {
+	fileName := strings.ReplaceAll(site.SiteName, " ", "_")
+	return strings.NewReplacer(
+		"{{marker}}", managedMarker,
+		"{{domains}}", strings.Join(site.Domains, " "),
+		"{{redirects}}", redirectsInclude(),
+		"{{root}}", site.Path,
+		"{{name}}", fileName,
+		"{{php}}", site.PHPVersion,
+	).Replace(`{{marker}}
 server {
     listen 80;
-    server_name %s;
+    server_name {{domains}};
 
-	include /etc/nginx/conf.d/redirects.conf;
+    {{redirects}}
 
-    root %s;
+    root {{root}};
     index index.php index.html index.htm;
 
     # Log files
-    access_log /var/log/nginx/%s_access.log;
-    error_log /var/log/nginx/%s_error.log;
+    access_log /var/log/nginx/{{name}}_access.log;
+    error_log /var/log/nginx/{{name}}_error.log;
 
     # Handle requests for static files
     location / {
@@ -146,7 +208,7 @@ server {
     # Handle PHP files
     location ~ \.php$ {
         include snippets/fastcgi-php.conf;
-        fastcgi_pass unix:/var/run/php/php%s-fpm.sock; # Adjust PHP version as needed
+        fastcgi_pass unix:/var/run/php/php{{php}}-fpm.sock;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
         include fastcgi_params;
     }
@@ -162,72 +224,192 @@ server {
         log_not_found off;
     }
 }
-`, domains, site.Path, siteName, siteName, site.PHPVersion)
-
-        // Specify the file path
-        filePath := fmt.Sprintf("/etc/nginx/sites-enabled/%s", siteName)
-        
-        // Create or overwrite the file
-        file, err := os.Create(filePath)
-        if err != nil {
-            return fmt.Errorf("could not create file for site %s: %v", site.SiteName, err)
-        }
-        defer file.Close()
-        
-        // Write the content to the file
-        _, err = file.WriteString(configContent)
-        if err != nil {
-            return fmt.Errorf("could not write to file for site %s: %v", site.SiteName, err)
-        }
-
-        fmt.Printf("Configuration file written successfully for site: %s\n", site.SiteName)
-    }
-    restartNginx()
-    return nil
-
+`)
 }
 
+// WriteNginxConf makes the enabled sites match the given list. Only sites that
+// were added, changed or removed are touched.
+func WriteNginxConf(sites []NginxSite) error {
+	nginxMu.Lock()
+	defer nginxMu.Unlock()
 
-func WriteSiteConf (w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-        http.Error(w, "Invalid request method", http.StatusMethodNotAllowed)
-        return
-    }
-
-	var sites []NginxSite
-
-    // Parse the request body
-	err := json.NewDecoder(r.Body).Decode(&sites)
-
-
-
-    if err != nil {
-        http.Error(w, "Error reading request body", http.StatusInternalServerError)
-        return
-    }
-
-    if err != nil {
-        http.Error(w, "Error parsing JSON", http.StatusBadRequest)
-        return
-    }
-    // Check and install the requested software
-    WriteNginxConf(sites)
-}
-
-func restartNginx() error {
-	// Define the command to restart Nginx
-	cmd := exec.Command("sudo", "systemctl", "restart", "nginx")
-
-	// Set the command output to be displayed in the terminal
-	cmd.Stdout = exec.Command("tee", "/dev/stdout").Stdout
-	cmd.Stderr = exec.Command("tee", "/dev/stderr").Stderr
-
-	log.Println("Restarting Nginx")
-
-	// Run the command
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to restart Nginx: %v", err)
+	files, err := readSites()
+	if err != nil {
+		return err
+	}
+	existing := map[string]siteFile{}
+	for _, f := range files {
+		existing[f.site.SiteName] = f
 	}
 
+	changes := map[string]*string{}
+	wanted := map[string]bool{}
+	for _, site := range sites {
+		if wanted[site.SiteName] {
+			return fmt.Errorf("there are two sites named %q", site.SiteName)
+		}
+		wanted[site.SiteName] = true
+
+		old, exists := existing[site.SiteName]
+		if exists && site.sameSettings(old.site) {
+			continue
+		}
+		if exists && !old.site.Managed {
+			return fmt.Errorf("%s has a custom nginx config; edit %s in the file manager instead", site.SiteName, old.path)
+		}
+		if err := site.validate(); err != nil {
+			return err
+		}
+		path := old.path
+		if !exists {
+			path = filepath.Join(nginxDir, strings.ReplaceAll(site.SiteName, " ", "_"))
+		}
+		content := renderSite(site)
+		changes[path] = &content
+	}
+
+	for name, f := range existing {
+		if wanted[name] {
+			continue
+		}
+		info, err := os.Lstat(f.path)
+		if err != nil {
+			return err
+		}
+		// Removing a symlink only disables the site, but removing a custom file
+		// would destroy work that the panel can't recreate.
+		if !f.site.Managed && info.Mode().IsRegular() {
+			return fmt.Errorf("%s has a custom nginx config; delete %s in the file manager instead", name, f.path)
+		}
+		changes[f.path] = nil
+	}
+
+	return applyNginx(files, changes)
+}
+
+func WriteSiteConf(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Invalid request method", http.StatusMethodNotAllowed)
+		return
+	}
+	var sites []NginxSite
+	if err := json.NewDecoder(r.Body).Decode(&sites); err != nil {
+		http.Error(w, "Error parsing JSON", http.StatusBadRequest)
+		return
+	}
+	if sites == nil {
+		http.Error(w, "Expected a list of sites", http.StatusBadRequest)
+		return
+	}
+	if err := WriteNginxConf(sites); err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	w.Write([]byte("Sites saved"))
+}
+
+// applyNginx writes the changes (nil deletes a file), has nginx check the
+// result, and reloads it. If the check fails every file is put back. The caller
+// holds nginxMu.
+func applyNginx(files []siteFile, changes map[string]*string) (err error) {
+	for _, f := range files {
+		if _, changed := changes[f.path]; !changed && strings.Contains(f.content, legacyInclude) {
+			content := strings.ReplaceAll(f.content, legacyInclude, redirectsInclude())
+			changes[f.path] = &content
+		}
+	}
+	redirects := filepath.Join(gopanelDir, "redirects.conf")
+	if _, changed := changes[redirects]; !changed && !FileExists(redirects) {
+		content := managedMarker + "\n"
+		changes[redirects] = &content
+	}
+
+	if err := os.MkdirAll(gopanelDir, 0755); err != nil {
+		return err
+	}
+
+	var undo []func() error
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, restore := range slices.Backward(undo) {
+			if restoreErr := restore(); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("restoring the previous config: %w", restoreErr))
+			}
+		}
+	}()
+	for path, content := range changes {
+		restore, err := snapshot(path)
+		if err != nil {
+			return err
+		}
+		undo = append(undo, restore)
+		if content == nil {
+			err = os.Remove(path)
+		} else {
+			err = os.WriteFile(path, []byte(*content), 0644)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	if err := testNginx(); err != nil {
+		return fmt.Errorf("nginx rejected the config, nothing was changed: %w", err)
+	}
+	if reloadErr := reloadNginx(); reloadErr != nil {
+		undo = nil // the config itself is valid, keep it
+		return fmt.Errorf("the config was saved, but nginx did not reload: %w", reloadErr)
+	}
 	return nil
+}
+
+// snapshot returns a function that puts path back as it is now.
+func snapshot(path string) (func() error, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return func() error {
+			if err := os.Remove(path); !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			return nil
+		}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	target := ""
+	if info.Mode()&fs.ModeSymlink != 0 {
+		if target, err = os.Readlink(path); err != nil {
+			return nil, err
+		}
+	}
+	return func() error {
+		if target != "" && !FileExists(path) {
+			if err := os.Symlink(target, path); err != nil {
+				return err
+			}
+		}
+		return os.WriteFile(path, data, info.Mode().Perm())
+	}, nil
+}
+
+func run(name string, args ...string) error {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Println("Encoding the response failed:", err)
+	}
 }

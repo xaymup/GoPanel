@@ -28,9 +28,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const disk = document.querySelector('#diskBar');
     diskChart.render();
     function fetchDataAndUpdateChart() {
-            axios.get('http://localhost:1337/api/disk-usage', {withCredentials: true})
-                .then(response => {
-                    const data = response.data;
+            api('disk-usage')
+                .then(response => response.json())
+                .then(data => {
                     const series = [
                         data.used / data.total * 100, // Convert to percentage
                         data.free / data.total * 100// Convert to percentage
@@ -47,4 +47,4 @@ document.addEventListener('DOMContentLoaded', () => {
         fetchDataAndUpdateChart();
 });
 </script>
-{{ end }}
+{{ end }}

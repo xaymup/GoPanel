@@ -1,58 +1,98 @@
 package server
 
 import (
-    "log"
-    "net/http"
-    "gopanel/internal/handler"
-    "gopanel/internal/util"
+	"log"
+	"net/http"
+	"net/url"
+	"time"
+
+	"gopanel/internal/handler"
+	"gopanel/internal/util"
+	"gopanel/web"
 )
 
-func Start() {
-    backendMux := http.NewServeMux()
-    backendMux.HandleFunc("/api", handler.BackendHandler)
-    backendMux.HandleFunc("/api/load", util.LoadHandler)
-	backendMux.HandleFunc("/api/disk-usage", util.DiskUsageHandler)
-    backendMux.HandleFunc("/api/resource-usage", util.ResourceUtilHandler)
-    backendMux.HandleFunc("/api/list-sites", util.ListSites)
-    backendMux.HandleFunc("/api/write-siteconf", util.WriteSiteConf)
-    backendMux.HandleFunc("/api/list-files", util.ListFiles)
-    backendMux.HandleFunc("/api/upload-file", util.UploadFile)
-    backendMux.HandleFunc("/api/rename-file", util.RenameFile)
-    backendMux.HandleFunc("/api/copy-file", util.CopyFile)
-    backendMux.HandleFunc("/api/download-file", util.DownloadFile)
-    backendMux.HandleFunc("/api/delete-file", util.DeleteFile)
-    backendMux.HandleFunc("/api/compress-file", util.CompressFile)
-    backendMux.HandleFunc("/api/extract-file", util.ExtractFile)
-    backendMux.HandleFunc("/api/get-file", util.GetFile)
-    backendMux.HandleFunc("/api/update-file", util.UpdateFile)
-    backendMux.HandleFunc("/api/fix-permissions", util.FixPermissions)
+// Start serves the panel and its API on addr until the listener fails.
+func Start(addr string, development bool) error {
+	handler.Development = development
 
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           Routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	log.Printf("GoPanel is listening on http://%s", addr)
+	return srv.ListenAndServe()
+}
 
+// Routes builds the complete handler: public pages, setup endpoints, and the
+// API, which requires a session.
+func Routes() http.Handler {
+	api := http.NewServeMux()
+	api.HandleFunc("/api/load", util.LoadHandler)
+	api.HandleFunc("/api/disk-usage", util.DiskUsageHandler)
+	api.HandleFunc("/api/resource-usage", util.ResourceUtilHandler)
+	api.HandleFunc("/api/list-sites", util.ListSites)
+	api.HandleFunc("/api/write-siteconf", util.WriteSiteConf)
+	api.HandleFunc("/api/php-versions", util.ListPHPVersions)
+	api.HandleFunc("/api/list-redirects", util.ListRedirects)
+	api.HandleFunc("/api/write-redirects", util.WriteRedirects)
+	api.HandleFunc("/api/list-files", util.ListFiles)
+	api.HandleFunc("/api/upload-file", util.UploadFile)
+	api.HandleFunc("/api/rename-file", util.RenameFile)
+	api.HandleFunc("/api/copy-file", util.CopyFile)
+	api.HandleFunc("/api/download-file", util.DownloadFile)
+	api.HandleFunc("/api/delete-file", util.DeleteFile)
+	api.HandleFunc("/api/compress-file", util.CompressFile)
+	api.HandleFunc("/api/extract-file", util.ExtractFile)
+	api.HandleFunc("/api/get-file", util.GetFile)
+	api.HandleFunc("/api/update-file", util.UpdateFile)
+	api.HandleFunc("/api/fix-permissions", util.FixPermissions)
 
-    frontendMux := http.NewServeMux()
-    frontendMux.HandleFunc("/", handler.FrontendHandler)
-    frontendMux.HandleFunc("/validate-otp", handler.ValidateOTPHandler)
-    frontendMux.HandleFunc("/api/status", handler.StatusHandler)
-    frontendMux.HandleFunc("/api/install-stack", handler.StackInstallationHandler)
-    frontendMux.HandleFunc("/api/generate-2fa.png", handler.Generate2FAHandler)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", handler.FrontendHandler)
+	mux.Handle("/static/", web.Static())
+	mux.Handle("/api/", requireAuth(api))
+	mux.HandleFunc("/validate-otp", handler.ValidateOTPHandler)
+	mux.HandleFunc("/logout", handler.LogoutHandler)
 
-    go func() {
-        port := ":1337"
-        log.Printf("Starting backend server on port %s...", port)
-        if err := http.ListenAndServe(port, WithCORS(backendMux)); err != nil {
-            log.Fatalf("Failed to start backend server: %v", err)
-        }
-    }()
+	// Needed before an account exists; each guards itself once setup is done.
+	mux.HandleFunc("/api/status", handler.StatusHandler)
+	mux.HandleFunc("/api/install-stack", handler.StackInstallationHandler)
+	mux.HandleFunc("/api/generate-2fa.png", handler.Generate2FAHandler)
 
-    go func() {
-        port := ":8888"
-        log.Printf("Starting frontend server on port %s...", port)
-        if err := http.ListenAndServe(port, frontendMux); err != nil {
-            log.Fatalf("Failed to start frontend server: %v", err)
-        }
-    }()
+	return logRequests(sameOrigin(mux))
+}
 
+func requireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !handler.Authenticated(r) {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
-	select {}
+// sameOrigin rejects state-changing requests sent by another site's pages.
+// Browsers always attach Origin to those; non-browser clients may omit it.
+func sameOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if origin := r.Header.Get("Origin"); origin != "" {
+				u, err := url.Parse(origin)
+				if err != nil || u.Host != r.Host {
+					http.Error(w, "Cross-origin request rejected", http.StatusForbidden)
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Println(r.Method, r.URL.Path, r.RemoteAddr)
+		next.ServeHTTP(w, r)
+	})
 }

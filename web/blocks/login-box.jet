@@ -3,12 +3,12 @@
     <h2 class="text-xl font-semibold mb-4">Enter the OTP Code</h2>
     <form id="otp-pin" class="flex space-x-2">
         <!-- Each input field for the 2FA code -->
-        <input type="text" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
-        <input type="text" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
-        <input type="text" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
-        <input type="text" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
-        <input type="text" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
-        <input type="text" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <input type="text" inputmode="numeric" autocomplete="off" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <input type="text" inputmode="numeric" autocomplete="off" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <input type="text" inputmode="numeric" autocomplete="off" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <input type="text" inputmode="numeric" autocomplete="off" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <input type="text" inputmode="numeric" autocomplete="off" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <input type="text" inputmode="numeric" autocomplete="off" maxlength="1" class="w-12 h-12 text-center text-2xl font-bold border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
     </form>
     <p id="response-message"></p>
     <button id="validate-otp" type="submit" class="transition-all mt-4 w-full py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-400 disabled:cursor-not-allowed disabled:text-gray-300" disabled>Sign in</button>
@@ -17,7 +17,7 @@
 <script>
 document.querySelectorAll('input').forEach((input, index, inputs) => {
     input.addEventListener('keydown', function(event) {
-        if (event.key === 'ArrowLeft' || event.key === 'Backspace'  && index >= 1) {
+        if ((event.key === 'ArrowLeft' || event.key === 'Backspace') && index >= 1) {
             setTimeout(() => { inputs[index - 1].focus();}, 0);
         }
         if (event.key === 'ArrowRight'  && index < inputs.length - 1) {
@@ -72,9 +72,8 @@ async function validateOTP() {
     let concatenatedData = "";
     // Loop through each input and concatenate the values
     inputs.forEach(input => { concatenatedData += input.value; });
-    console.log(concatenatedData);
     try {
-        const response = await fetch("http://localhost:8888/validate-otp", {
+        const response = await fetch("/validate-otp", {
             method: "POST",
             headers: {
                 "Content-Type": "application/json"
@@ -94,7 +93,7 @@ async function validateOTP() {
 }}, 1000); // 1000 milliseconds = 1 second
 
         } else {
-            document.getElementById("validate-otp").textContent = "Invalid OTP!";
+            document.getElementById("validate-otp").textContent = response.status === 400 ? "Invalid OTP!" : (await response.text()).trim();
             document.getElementById("validate-otp").classList.remove('bg-blue-500','hover:bg-blue-600','focus:ring-blue-500');
             document.getElementById("validate-otp").classList.add('animate-pulse','bg-red-500','hover:bg-red-600','focus:ring-red-500');
             setTimeout(() => {
@@ -102,7 +101,7 @@ async function validateOTP() {
                 document.getElementById("validate-otp").classList.remove('animate-pulse','bg-red-500','hover:bg-red-600','focus:ring-red-500');
                 document.getElementById('validate-otp').disabled = true;
                 document.getElementById("validate-otp").textContent = "Sign in";
-            }, 1000);
+            }, response.status === 400 ? 1000 : 4000);
         }
     } catch (error) {
         document.getElementById("response-message").textContent = "Error: " + error.message;
@@ -110,4 +109,4 @@ async function validateOTP() {
 }
 
 </script>
-{{ end }}
+{{ end }}

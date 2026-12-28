@@ -82,9 +82,9 @@
             resources.render();
 
             function fetchDataAndUpdateResChart() {
-            axios.get('http://localhost:1337/api/resource-usage', {withCredentials: true})
-                .then(response => {
-                    const data = response.data;
+            api('resource-usage')
+                .then(response => response.json())
+                .then(data => {
 
                     var series = [{
                         name: 'Usage',
@@ -113,4 +113,4 @@
     
     );
     </script>
-{{ end }}
+{{ end }}

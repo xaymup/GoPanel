@@ -25,7 +25,7 @@
                     <a href="/server-managment" class="transition-all block px-4 p-1 text-lg hover:bg-gray-300 rounded">🛠️ Server Managment</a>
                 </li>
                 <li>
-                    <a href="#" class="transition-all block px-4 p-1 text-lg hover:bg-gray-300 rounded" onclick="deleteSessionCookie('session'); return false;">👋 Logout</a>
+                    <a href="#" class="transition-all block px-4 p-1 text-lg hover:bg-gray-300 rounded" onclick="logout(); return false;">👋 Logout</a>
                 </li>
             </ul>
     </nav>
@@ -35,8 +35,6 @@
 function highlightCurrentLink() {
     // Get the current URI (excluding any query parameters)
     const currentUri = "/" + window.location.pathname.split("/")[1];
-
-    console.log(currentUri);
 
     // Select all anchor tags
     const links = document.querySelectorAll('a');
@@ -58,10 +56,10 @@ function highlightCurrentLink() {
 highlightCurrentLink();
 
 
-function deleteSessionCookie(name) {
-            document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;';
-                window.location.href = '/'; // Redirect to home or login page
-        }
+async function logout() {
+    await fetch('/logout', { method: 'POST' });
+    window.location.href = '/';
+}
 </script>
 {{ end }}
 

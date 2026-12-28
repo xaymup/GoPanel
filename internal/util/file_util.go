@@ -1,30 +1,34 @@
 package util
 
 import (
-    "os"
-	"fmt"
-	"io/ioutil"
-	"log"
-	"path/filepath"
-	"net/http"
-	"time"
-	"os/user"
-	"syscall"
+	"archive/zip"
 	"encoding/json"
-    "io"
-    "strings"
-    "archive/zip"
-    "io/fs"
-	"os/exec"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"mime"
+	"net/http"
+	"os"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
 )
 
+// maxEditableSize keeps the editor from loading huge files into the browser.
+const maxEditableSize = 5 << 20
+
 type FileDetail struct {
-	Name       string    `json:"name"`
-	Size       string     `json:"size"`
-	Type       string    `json:"type"`
-	Modified   string `json:"modified"`
-	Owner      string    `json:"owner"`
-	Permissions string   `json:"permissions"`
+	Name        string `json:"name"`
+	Size        string `json:"size"`
+	Type        string `json:"type"`
+	Modified    string `json:"modified"`
+	Owner       string `json:"owner"`
+	Permissions string `json:"permissions"`
 }
 
 type FileRequest struct {
@@ -32,89 +36,71 @@ type FileRequest struct {
 	Destination string `json:"destination"`
 }
 
-
-type DownloadRequest struct {
-	FilePath string `json:"filePath"`
-}
-
 type FileUpdateRequest struct {
-    FilePath string `json:"file_path"`
-    Content  string `json:"content"`
+	FilePath string `json:"file_path"`
+	Content  string `json:"content"`
 }
-
 
 func FileExists(path string) bool {
-    _, err := os.Stat(path)
-    return !os.IsNotExist(err)
+	_, err := os.Stat(path)
+	return !os.IsNotExist(err)
 }
 
-func Write2FA( Secret string) error{
-	if FileExists("/etc/gopanel"){
-        return nil
+// cleanPath validates a path sent by the browser.
+func cleanPath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%q is not an absolute path", path)
 	}
-
-	file,_ := os.OpenFile("/etc/gopanel", os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
-	defer file.Close()
-
-	log.Println("Writing PIN token to /etc/gopanel")
-
-
-	// Write the content to the file
-	file.WriteString(Secret)
-	return nil
+	return filepath.Clean(path), nil
 }
 
-func ReadSecretFromFile() (string, error) {
-	filePath := "/etc/gopanel"
-	log.Println("Reading PIN token file /etc/gopanel")
-
-    data, err := ioutil.ReadFile(filePath)
-    if err != nil {
-        return "", fmt.Errorf("error reading file: %w", err)
-    }
-    return string(data), nil
+// isTopLevel reports whether a clean path is / or directly below it, like /etc.
+func isTopLevel(path string) bool {
+	return filepath.Dir(path) == "/"
 }
 
-func RemoveAllFiles(dir string) error {
-    // Read all files and directories in the specified directory
-    files, err := ioutil.ReadDir(dir)
-    if err != nil {
-        return fmt.Errorf("could not read directory: %v", err)
-    }
-
-    // Iterate over each file/directory found
-    for _, file := range files {
-        // Construct the full file path
-        filePath := filepath.Join(dir, file.Name())
-
-        // Remove the file or directory
-        err := os.RemoveAll(filePath)
-        if err != nil {
-            return fmt.Errorf("could not remove file: %v", err)
-        }
-    }
-
-    return nil
+// isInside reports whether path is dir or something below it.
+func isInside(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func detectMimeType(filePath string) (string, error) {
-    file, err := os.Open(filePath)
-    if err != nil {
-        return "", err
-    }
-    defer file.Close()
+	file, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
 
-    buffer := make([]byte, 512)
-    _, err = file.Read(buffer)
-    if err != nil {
-        return "", err
-    }
-
-    mimeType := http.DetectContentType(buffer)
-    return mimeType, nil
+	buffer := make([]byte, 512)
+	n, err := io.ReadFull(file, buffer)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return "", err
+	}
+	return http.DetectContentType(buffer[:n]), nil
 }
 
-func ListFiles (w http.ResponseWriter, r *http.Request) {
+// describeType returns "directory", a MIME type, or "special" for sockets,
+// pipes and devices, where merely opening one could block.
+func describeType(path string) string {
+	info, err := os.Stat(path)
+	switch {
+	case err != nil:
+		return "unknown"
+	case info.IsDir():
+		return "directory"
+	case !info.Mode().IsRegular():
+		return "special"
+	}
+	mimeType, err := detectMimeType(path)
+	if err != nil {
+		log.Println("Error detecting MIME type:", err)
+		return "unknown"
+	}
+	return mimeType
+}
+
+func ListFiles(w http.ResponseWriter, r *http.Request) {
 	// Parse the "path" query parameter
 	queryPath := r.URL.Query().Get("path")
 	if queryPath == "" {
@@ -144,7 +130,7 @@ func ListFiles (w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var files []FileDetail
+	files := []FileDetail{}
 
 	for _, fileInfo := range fileInfos {
 		filePath := filepath.Join(absPath, fileInfo.Name())
@@ -160,146 +146,116 @@ func ListFiles (w http.ResponseWriter, r *http.Request) {
 		// Get file permissions
 		permissions := fileInfo.Mode().Perm()
 
-        var fileType string
-        if fileInfo.IsDir() {
-            fileType = "directory"
-        } else {
-            mimeType, err := detectMimeType(filePath)
-            if err != nil {
-                log.Println("Error detecting MIME type:", err)
-                fileType = "unknown"
-            } else {
-                fileType = mimeType
-            }
-        }
-
-
 		// Append file or directory details to the list
 		files = append(files, FileDetail{
 			Name:        fileInfo.Name(),
 			Size:        formatSize(fileInfo.Size()),
-			Type:        fileType,
+			Type:        describeType(filePath),
 			Modified:    fileInfo.ModTime().Format(time.Stamp),
 			Owner:       fileOwner.Username,
 			Permissions: fmt.Sprintf("%#o", permissions),
 		})
 	}
 
-	// Set content type to JSON
-	w.Header().Set("Content-Type", "application/json")
-
-
-	// Encode the response as JSON and send it
-	if err := json.NewEncoder(w).Encode(files); err != nil {
-		http.Error(w, fmt.Sprintf("Failed to encode response: %v", err), http.StatusInternalServerError)
-		return
-	}
+	// Directories first, then by name
+	slices.SortFunc(files, func(a, b FileDetail) int {
+		if (a.Type == "directory") != (b.Type == "directory") {
+			if a.Type == "directory" {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	writeJSON(w, files)
 }
 
 func formatSize(bytes int64) string {
-    const (
-        KB = 1024
-        MB = KB * 1024
-        GB = MB * 1024
-        TB = GB * 1024
-    )
+	const (
+		KB = 1024
+		MB = KB * 1024
+		GB = MB * 1024
+		TB = GB * 1024
+	)
 
-    switch {
-    case bytes >= TB:
-        return fmt.Sprintf("%.2f TB", float64(bytes)/TB)
-    case bytes >= GB:
-        return fmt.Sprintf("%.2f GB", float64(bytes)/GB)
-    case bytes >= MB:
-        return fmt.Sprintf("%.2f MB", float64(bytes)/MB)
-    case bytes >= KB:
-        return fmt.Sprintf("%.2f KB", float64(bytes)/KB)
-    default:
-        return fmt.Sprintf("%d B", bytes)
-    }
-}
-
-func calculateDirSize(path string) (int64, error) {
-    var totalSize int64
-
-    err := filepath.Walk(path, func(filePath string, info os.FileInfo, err error) error {
-        if err != nil {
-            return err
-        }
-        if !info.IsDir() {
-            totalSize += info.Size()
-        }
-        return nil
-    })
-
-    if err != nil {
-        return 0, err
-    }
-    return totalSize, nil
+	switch {
+	case bytes >= TB:
+		return fmt.Sprintf("%.2f TB", float64(bytes)/TB)
+	case bytes >= GB:
+		return fmt.Sprintf("%.2f GB", float64(bytes)/GB)
+	case bytes >= MB:
+		return fmt.Sprintf("%.2f MB", float64(bytes)/MB)
+	case bytes >= KB:
+		return fmt.Sprintf("%.2f KB", float64(bytes)/KB)
+	default:
+		return fmt.Sprintf("%d B", bytes)
+	}
 }
 
 func UploadFile(w http.ResponseWriter, r *http.Request) {
-    // Restricting the request method to POST
-    if r.Method != http.MethodPost {
-        http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-        return
-    }
+	// Restricting the request method to POST
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 
-    // Get the path parameter from the query string
-    path := r.URL.Query().Get("path")
-    if path == "" {
-        http.Error(w, "Path parameter is missing", http.StatusBadRequest)
-        return
-    }
+	// Get the path parameter from the query string
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		http.Error(w, "Path parameter is missing", http.StatusBadRequest)
+		return
+	}
 
-    // Create the destination directory if it doesn't exist
-    if err := os.MkdirAll(path, 0755); err != nil {
-        http.Error(w, "Could not create directory", http.StatusInternalServerError)
-        return
-    }
+	// Create the destination directory if it doesn't exist
+	if err := os.MkdirAll(path, 0755); err != nil {
+		http.Error(w, "Could not create directory", http.StatusInternalServerError)
+		return
+	}
 
-    // Create a multipart reader to handle file uploads without memory limits
-    reader, err := r.MultipartReader()
-    if err != nil {
-        http.Error(w, "Could not create multipart reader", http.StatusBadRequest)
-        return
-    }
+	// Create a multipart reader to handle file uploads without memory limits
+	reader, err := r.MultipartReader()
+	if err != nil {
+		http.Error(w, "Could not create multipart reader", http.StatusBadRequest)
+		return
+	}
 
-    // Iterate over each part of the multipart request
-    for {
-        part, err := reader.NextPart()
-        if err == io.EOF {
-            break // No more parts
-        }
-        if err != nil {
-            http.Error(w, "Error reading file part", http.StatusInternalServerError)
-            return
-        }
+	// Iterate over each part of the multipart request
+	for {
+		part, err := reader.NextPart()
+		if err == io.EOF {
+			break // No more parts
+		}
+		if err != nil {
+			http.Error(w, "Error reading file part", http.StatusInternalServerError)
+			return
+		}
 
-        // Skip form fields, process only the file part
-        if part.FileName() == "" {
-            continue
-        }
+		// Skip form fields, process only the file part
+		if part.FileName() == "" {
+			continue
+		}
 
-        // Create destination file in the specified path
-        filePath := filepath.Join(path, part.FileName())
-        dst, err := os.Create(filePath)
-        if err != nil {
-            http.Error(w, "Could not save file", http.StatusInternalServerError)
-            return
-        }
-        defer dst.Close()
+		// Create destination file in the specified path
+		filePath := filepath.Join(path, part.FileName())
+		dst, err := os.Create(filePath)
+		if err != nil {
+			http.Error(w, "Could not save file", http.StatusInternalServerError)
+			return
+		}
 
-        // Copy the uploaded file data to the destination file
-        _, err = io.Copy(dst, part)
-        if err != nil {
-            http.Error(w, "Could not copy file", http.StatusInternalServerError)
-            return
-        }
+		// Copy the uploaded file data to the destination file
+		_, err = io.Copy(dst, part)
+		if closeErr := dst.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			http.Error(w, "Could not copy file", http.StatusInternalServerError)
+			return
+		}
 
-        fmt.Fprintf(w, "File uploaded successfully: %s\n", filePath)
-    }
+		fmt.Fprintf(w, "File uploaded successfully: %s\n", filePath)
+	}
 }
-
 
 func RenameFile(w http.ResponseWriter, r *http.Request) {
 	// Ensure the method is POST
@@ -321,9 +277,11 @@ func RenameFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Clean up and resolve the new file path
 	newFullPath := filepath.Clean(req.Destination)
-    newFullPath = generateFileName(newFullPath)
+	if newFullPath == filepath.Clean(req.Source) {
+		return
+	}
+	newFullPath = generateFileName(newFullPath)
 
 	// Rename the file
 	err := os.Rename(req.Source, newFullPath)
@@ -334,7 +292,7 @@ func RenameFile(w http.ResponseWriter, r *http.Request) {
 
 	// Respond with success
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(fmt.Sprintf("File renamed from %s to %s", req.Source, req.Destination)))
+	w.Write([]byte(fmt.Sprintf("File renamed from %s to %s", req.Source, newFullPath)))
 }
 
 func CopyFile(w http.ResponseWriter, r *http.Request) {
@@ -355,83 +313,82 @@ func CopyFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-    info, _ := os.Stat(req.Source)
-
-
-	if info.IsDir() {
-        if err := copyDir(req.Source, req.Destination); err != nil {
-            http.Error(w, fmt.Sprintf("Error copying file: %v", err), http.StatusInternalServerError)
-            return
-        }
-		// Source is a directory, copy recursively
-	} else {
-        if err := copyFile(req.Source, req.Destination); err != nil {
-            http.Error(w, fmt.Sprintf("Error copying file: %v", err), http.StatusInternalServerError)
-            return
-        }
-		// Source is a file, copy file
+	if err := copyPath(req.Source, generateFileName(filepath.Clean(req.Destination))); err != nil {
+		http.Error(w, fmt.Sprintf("Error copying file: %v", err), http.StatusInternalServerError)
+		return
 	}
-
-
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(fmt.Sprintf("File copied from %s to %s", req.Source, req.Destination)))
 }
 
-// Helper function to copy the file content
-func copyFile(source string, destination string) error {
-	// Generate the correct destination file name with (1), (2), etc. if needed
-	destFilePath := generateFileName(destination)
-
-	srcFile, err := os.Open(source)
+// copyPath copies a file, symlink or directory tree to a destination that
+// doesn't exist yet, keeping permissions.
+func copyPath(source, destination string) error {
+	source = filepath.Clean(source)
+	info, err := os.Lstat(source)
 	if err != nil {
 		return err
 	}
-	defer srcFile.Close()
-
-	// Ensure the destination directory exists
-	destFile, err := os.Create(filepath.Clean(destFilePath))
-	if err != nil {
-		return err
-	}
-	defer destFile.Close()
-
-	// Copy the file content
-	_, err = io.Copy(destFile, srcFile)
-	return err
-}
-
-func copyDir(source string, destination string) error {
-    destDirPath := generateFileName(destination)
-
-	err := os.MkdirAll(destDirPath, os.ModePerm)
-	if err != nil {
-		return err
+	if info.IsDir() && isInside(destination, source) {
+		return errors.New("can't copy a directory into itself")
 	}
 
-	return filepath.WalkDir(source, func(srcPath string, d fs.DirEntry, err error) error {
+	return filepath.WalkDir(source, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(destination, rel)
+		info, err := d.Info()
 		if err != nil {
 			return err
 		}
 
-		relPath, err := filepath.Rel(source, srcPath)
-		if err != nil {
-			return err
-		}
-		destPath := filepath.Join(destDirPath, relPath)
-
-		if d.IsDir() {
-			return os.MkdirAll(destPath, os.ModePerm)
-		} else {
-			return copyFile(srcPath, destPath)
+		switch {
+		case info.IsDir():
+			return os.Mkdir(target, info.Mode().Perm()|0700)
+		case info.Mode()&fs.ModeSymlink != 0:
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(link, target)
+		case info.Mode().IsRegular():
+			return copyFile(path, target, info.Mode().Perm())
+		default:
+			return fmt.Errorf("%s is not a regular file", path)
 		}
 	})
 }
 
+func copyFile(source, destination string, perm fs.FileMode) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	return writeNewFile(destination, in, os.O_EXCL, perm)
+}
+
+func writeNewFile(path string, content io.Reader, flag int, perm fs.FileMode) error {
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|flag, perm)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, content)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
 
 func generateFileName(destination string) string {
 	// Check if the file exists
-	if _, err := os.Stat(destination); os.IsNotExist(err) {
+	if _, err := os.Lstat(destination); os.IsNotExist(err) {
 		// File does not exist, return the original destination
 		return destination
 	}
@@ -446,7 +403,7 @@ func generateFileName(destination string) string {
 		newFileName := fmt.Sprintf("%s(%d)%s", baseName, i, ext)
 		newFilePath := filepath.Join(dir, newFileName)
 
-		if _, err := os.Stat(newFilePath); os.IsNotExist(err) {
+		if _, err := os.Lstat(newFilePath); os.IsNotExist(err) {
 			// If the file does not exist, return the new file name
 			return newFilePath
 		}
@@ -474,7 +431,7 @@ func DownloadFile(w http.ResponseWriter, r *http.Request) {
 
 	// Serve the file as a downloadable attachment
 	fileName := filepath.Base(filePath)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", fileName))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fileName}))
 	http.ServeFile(w, r, filePath)
 }
 
@@ -486,14 +443,18 @@ func DeleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get the file path from the query parameters
-	filePath := r.URL.Query().Get("file")
-	if filePath == "" {
-		http.Error(w, "File path is required", http.StatusBadRequest)
+	filePath, err := cleanPath(r.URL.Query().Get("file"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if isTopLevel(filePath) {
+		http.Error(w, "Refusing to delete a top-level path", http.StatusForbidden)
 		return
 	}
 
 	// Try to remove the file
-	err := os.RemoveAll(filePath)
+	err = os.RemoveAll(filePath)
 	if err != nil {
 		// If an error occurred, send an appropriate response
 		if os.IsNotExist(err) {
@@ -509,195 +470,155 @@ func DeleteFile(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "File deleted successfully: %s", filePath)
 }
 
-func CompressFile (w http.ResponseWriter, r *http.Request) {
-	// Only allow POST requests
+func CompressFile(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Invalid request method", http.StatusMethodNotAllowed)
 		return
 	}
-
-	// Get the file/folder path from the query parameters
-	path := r.URL.Query().Get("path")
-	if path == "" {
-		http.Error(w, "File or folder path is required", http.StatusBadRequest)
-		return
-	}
-
-	// Ensure the path is absolute
-	absPath, err := filepath.Abs(path)
+	path, err := cleanPath(r.URL.Query().Get("path"))
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to resolve absolute path: %v", err), http.StatusInternalServerError)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if path == "/" {
+		http.Error(w, "Refusing to compress the whole file system", http.StatusForbidden)
 		return
 	}
 
-	// Extract the base name of the file/folder (for creating the zip file name)
-	baseName := filepath.Base(absPath)
-	zipFileName := baseName + ".zip"
-	zipFilePath := filepath.Join(filepath.Dir(absPath), zipFileName)
-
-	// Create the zip file
-	zipFile, err := os.Create(zipFilePath)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to create zip file: %v", err), http.StatusInternalServerError)
+	zipPath := generateFileName(path + ".zip")
+	if err := compress(path, zipPath); err != nil {
+		os.Remove(zipPath)
+		http.Error(w, fmt.Sprintf("Failed to compress: %v", err), http.StatusInternalServerError)
 		return
 	}
-	defer zipFile.Close()
-
-	// Create a new zip writer
-	zipWriter := zip.NewWriter(zipFile)
-	defer zipWriter.Close()
-
-	// Walk the path to compress
-	err = filepath.Walk(absPath, func(filePath string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		// Create the correct zip file path, relative to the root folder
-		relPath := strings.TrimPrefix(filePath, filepath.Dir(absPath))
-		if relPath == "" {
-			relPath = filepath.Base(absPath) // Include the base name if it's the root folder
-		} else if strings.HasPrefix(relPath, string(os.PathSeparator)) {
-			relPath = relPath[1:] // Remove leading separator if present
-		}
-
-		// If the file is a directory, just add it to the zip without compression
-		if info.IsDir() {
-			_, err := zipWriter.Create(relPath + "/")
-			if err != nil {
-				return err
-			}
-			return nil
-		}
-
-		// If the file is not a directory, add it to the zip
-		zipFileEntry, err := zipWriter.Create(relPath)
-		if err != nil {
-			return err
-		}
-
-		// Open the file to read its contents
-		fileToCompress, err := os.Open(filePath)
-		if err != nil {
-			return err
-		}
-		defer fileToCompress.Close()
-
-		// Copy the file contents to the zip
-		_, err = io.Copy(zipFileEntry, fileToCompress)
-		if err != nil {
-			return err
-		}
-
-		return nil
-	})
-
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to compress folder or file: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	// Send a success message with the zip file path
-	w.WriteHeader(http.StatusOK)
-	fmt.Fprintf(w, "Successfully compressed to: %s", zipFilePath)
+	fmt.Fprintf(w, "Successfully compressed to: %s", zipPath)
 }
 
+func compress(source, zipPath string) error {
+	out, err := os.OpenFile(zipPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	archive := zip.NewWriter(out)
+
+	err = filepath.WalkDir(source, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			log.Println("Not adding special file to archive:", path)
+			return nil
+		}
+		header, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		if header.Name, err = filepath.Rel(filepath.Dir(source), path); err != nil {
+			return err
+		}
+		if info.IsDir() {
+			header.Name += "/"
+			_, err := archive.CreateHeader(header)
+			return err
+		}
+		header.Method = zip.Deflate
+		entry, err := archive.CreateHeader(header)
+		if err != nil {
+			return err
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		_, err = io.Copy(entry, in)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := archive.Close(); err != nil {
+		return err
+	}
+	return out.Close()
+}
 
 func ExtractFile(w http.ResponseWriter, r *http.Request) {
-	// Only allow POST requests
 	if r.Method != http.MethodPost {
 		http.Error(w, "Invalid request method", http.StatusMethodNotAllowed)
 		return
 	}
-
-	// Get the ZIP file path from the query parameters
-	zipPath := r.URL.Query().Get("path")
-	if zipPath == "" {
-		http.Error(w, "ZIP file path is required", http.StatusBadRequest)
-		return
-	}
-
-	// Ensure the path is absolute
-	absZipPath, err := filepath.Abs(zipPath)
+	zipPath, err := cleanPath(r.URL.Query().Get("path"))
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to resolve absolute path: %v", err), http.StatusInternalServerError)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	// Open the ZIP file
-	zipFile, err := os.Open(absZipPath)
+	// A new directory next to the archive, so nothing gets overwritten
+	dir := generateFileName(strings.TrimSuffix(zipPath, filepath.Ext(zipPath)))
+	if err := extract(zipPath, dir); err != nil {
+		http.Error(w, fmt.Sprintf("Failed to extract: %v", err), http.StatusInternalServerError)
+		return
+	}
+	fmt.Fprintf(w, "Successfully extracted ZIP file to: %s", dir)
+}
+
+func extract(zipPath, dir string) error {
+	archive, err := zip.OpenReader(zipPath)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to open ZIP file: %v", err), http.StatusInternalServerError)
-		return
+		return err
 	}
-	defer zipFile.Close()
+	defer archive.Close()
 
-    // Get the file info for the ZIP file
-	zipFileInfo, err := zipFile.Stat()
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to get file info: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	// Create a zip reader
-	zipReader, err := zip.NewReader(zipFile, zipFileInfo.Size())
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to create zip reader: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	// Create the extraction directory (same directory as the ZIP file)
-	extractDir := strings.TrimSuffix(absZipPath, filepath.Ext(absZipPath))
-	err = os.MkdirAll(extractDir, os.ModePerm)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to create extraction directory: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	// Iterate through each file in the ZIP archive
-	for _, file := range zipReader.File {
-		// Open the file inside the ZIP
-		fileInZip, err := file.Open()
-		if err != nil {
-			http.Error(w, fmt.Sprintf("Failed to open file in ZIP: %v", err), http.StatusInternalServerError)
-			return
+	// Names like ../../etc/cron.d/x would escape dir. Check them all up front,
+	// so that a bad archive leaves nothing behind.
+	for _, f := range archive.File {
+		if !filepath.IsLocal(f.Name) {
+			return fmt.Errorf("the archive contains an unsafe path: %q", f.Name)
 		}
-		defer fileInZip.Close()
+		if !f.Mode().IsDir() && !f.Mode().IsRegular() {
+			return fmt.Errorf("the archive contains a link or special file: %q", f.Name)
+		}
+	}
 
-		// Determine the path to extract to
-		filePath := filepath.Join(extractDir, file.Name)
-
-		// Create the necessary directories
-		if file.FileInfo().IsDir() {
-			err = os.MkdirAll(filePath, os.ModePerm)
-			if err != nil {
-				http.Error(w, fmt.Sprintf("Failed to create directory: %v", err), http.StatusInternalServerError)
-				return
+	if err := os.Mkdir(dir, 0755); err != nil {
+		return err
+	}
+	for _, f := range archive.File {
+		target := filepath.Join(dir, f.Name)
+		if f.Mode().IsDir() {
+			if err := os.MkdirAll(target, 0755); err != nil {
+				return err
 			}
 			continue
 		}
-
-		// Create the file to extract to
-		destFile, err := os.Create(filePath)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("Failed to create file: %v", err), http.StatusInternalServerError)
-			return
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return err
 		}
-		defer destFile.Close()
-
-		// Copy the file contents
-		_, err = io.Copy(destFile, fileInZip)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("Failed to copy file contents: %v", err), http.StatusInternalServerError)
-			return
+		if err := extractEntry(f, target); err != nil {
+			return err
 		}
 	}
-
-	// Send a success message
-	w.WriteHeader(http.StatusOK)
-	fmt.Fprintf(w, "Successfully extracted ZIP file to: %s", extractDir)
+	return nil
 }
 
+func extractEntry(f *zip.File, target string) error {
+	in, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	perm := f.Mode().Perm()
+	if perm == 0 {
+		perm = 0644 // made by a tool that doesn't record permissions
+	}
+	return writeNewFile(target, in, os.O_TRUNC, perm)
+}
 
 // getFileContents reads and returns the contents of a file
 func GetFile(w http.ResponseWriter, r *http.Request) {
@@ -710,14 +631,22 @@ func GetFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if file exists
-	if _, err := os.Stat(filePath); os.IsNotExist(err) {
+	info, err := os.Stat(filePath)
+	if err != nil {
 		http.Error(w, "File not found", http.StatusNotFound)
+		return
+	}
+	if !info.Mode().IsRegular() {
+		http.Error(w, "Only regular files can be edited", http.StatusBadRequest)
+		return
+	}
+	if info.Size() > maxEditableSize {
+		http.Error(w, "File is too large to edit here, download it instead", http.StatusRequestEntityTooLarge)
 		return
 	}
 
 	// Read the file contents
-	data, err := ioutil.ReadFile(filePath)
+	data, err := os.ReadFile(filePath)
 	if err != nil {
 		http.Error(w, "Error reading file", http.StatusInternalServerError)
 		return
@@ -728,82 +657,109 @@ func GetFile(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-
 func UpdateFile(w http.ResponseWriter, r *http.Request) {
-    if r.Method != http.MethodPost {
-        http.Error(w, "Invalid request method", http.StatusMethodNotAllowed)
-        return
-    }
+	if r.Method != http.MethodPost {
+		http.Error(w, "Invalid request method", http.StatusMethodNotAllowed)
+		return
+	}
 
-    var request FileUpdateRequest
-    err := json.NewDecoder(r.Body).Decode(&request)
-    if err != nil {
-        http.Error(w, "Bad request", http.StatusBadRequest)
-        return
-    }
+	var request FileUpdateRequest
+	err := json.NewDecoder(r.Body).Decode(&request)
+	if err != nil {
+		http.Error(w, "Bad request", http.StatusBadRequest)
+		return
+	}
 
-    if request.FilePath == "" {
-        http.Error(w, "File path cannot be empty", http.StatusBadRequest)
-        return
-    }
+	if request.FilePath == "" {
+		http.Error(w, "File path cannot be empty", http.StatusBadRequest)
+		return
+	}
 
-    err = ioutil.WriteFile(request.FilePath, []byte(request.Content), 0644)
-    if err != nil {
-        http.Error(w, "Failed to write file", http.StatusInternalServerError)
-        return
-    }
+	err = os.WriteFile(request.FilePath, []byte(request.Content), 0644)
+	if err != nil {
+		http.Error(w, "Failed to write file", http.StatusInternalServerError)
+		return
+	}
 
-    w.WriteHeader(http.StatusOK)
-    w.Write([]byte("File updated successfully"))
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("File updated successfully"))
 }
 
 type RequestPayload struct {
-    Path string `json:"path"`
+	Path string `json:"path"`
 }
 
-// executeCommand runs a shell command and returns the output or error
-func executeCommand(cmd string, args ...string) (string, error) {
-    out, err := exec.Command(cmd, args...).CombinedOutput()
-    return string(out), err
+// webRoots are the directories under which websites conventionally live.
+var webRoots = []string{"/var/www", "/srv"}
+
+// checkWebPath makes sure path belongs to a website. Handing anything else to
+// www-data, or dropping its execute bits, can break the whole server.
+func checkWebPath(path string) (string, error) {
+	path, err := cleanPath(path)
+	if err != nil {
+		return "", err
+	}
+	if path, err = filepath.EvalSymlinks(path); err != nil {
+		return "", err
+	}
+	for _, root := range webRoots {
+		if path != root && isInside(path, root) {
+			return path, nil
+		}
+	}
+	nginxMu.Lock()
+	files, err := readSites()
+	nginxMu.Unlock()
+	if err != nil {
+		log.Println("Could not read the nginx sites:", err)
+	}
+	for _, f := range files {
+		root, err := filepath.EvalSymlinks(f.site.Path)
+		// At least two levels deep, in case a site is served from /home or /etc
+		if err == nil && strings.Count(root, "/") >= 2 && isInside(path, root) {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("%s is not part of a website; open a site's directory first", path)
 }
 
-// handleFileOperations handles the file operations based on the provided path
+// FixPermissions gives a website to www-data with 755/644 permissions
 func FixPermissions(w http.ResponseWriter, r *http.Request) {
-    if r.Method != http.MethodPost {
-        http.Error(w, "Invalid request method", http.StatusMethodNotAllowed)
-        return
-    }
+	if r.Method != http.MethodPost {
+		http.Error(w, "Invalid request method", http.StatusMethodNotAllowed)
+		return
+	}
 
-    var payload RequestPayload
-    err := json.NewDecoder(r.Body).Decode(&payload)
-    if err != nil {
-        http.Error(w, "Bad request", http.StatusBadRequest)
-        return
-    }
+	var payload RequestPayload
+	err := json.NewDecoder(r.Body).Decode(&payload)
+	if err != nil {
+		http.Error(w, "Bad request", http.StatusBadRequest)
+		return
+	}
 
-    if payload.Path == "" {
-        http.Error(w, "Path cannot be empty", http.StatusBadRequest)
-        return
-    }
+	path, err := checkWebPath(payload.Path)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 
-    // Perform the operations
-    commands := []struct {
-        cmd  string
-        args []string
-    }{
-        {"chown", []string{"www-data:www-data", "-R", payload.Path}},
-        {"find", []string{payload.Path, "-type", "d", "-exec", "chmod", "755", "{}", "+"}},
-        {"find", []string{payload.Path, "-type", "f", "-exec", "chmod", "644", "{}", "+"}},
-    }
+	// Perform the operations
+	commands := []struct {
+		cmd  string
+		args []string
+	}{
+		{"chown", []string{"-hR", "www-data:www-data", path}},
+		{"find", []string{path, "-type", "d", "-exec", "chmod", "755", "{}", "+"}},
+		{"find", []string{path, "-type", "f", "-exec", "chmod", "644", "{}", "+"}},
+	}
 
-    for _, c := range commands {
-        output, err := executeCommand(c.cmd, c.args...)
-        if err != nil {
-            http.Error(w, fmt.Sprintf("Command failed: %s, Output: %s", err, output), http.StatusInternalServerError)
-            return
-        }
-    }
+	for _, c := range commands {
+		if err := run(c.cmd, c.args...); err != nil {
+			http.Error(w, fmt.Sprintf("Command failed: %v", err), http.StatusInternalServerError)
+			return
+		}
+	}
 
-    w.WriteHeader(http.StatusOK)
-    w.Write([]byte("File operations completed successfully"))
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("File operations completed successfully"))
 }

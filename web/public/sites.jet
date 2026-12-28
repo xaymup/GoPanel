@@ -18,7 +18,7 @@
     </button>
     <div class="flex flex-row">
       <button v-if="isDisabled" @click="enableTextField" class="flex text-xs m-2">✏️ Edit</button>
-      <button v-else="isDisabled" @click="saveSiteConf" class="flex text-xs m-2">💾 Save</button>
+      <button v-else @click="saveSiteConf" class="flex text-xs m-2">💾 Save</button>
       <button @click="removeSite" class="flex text-xs m-2">✖ Delete</button>
       <button @click="addSite" type="button" class="flex text-xs m-2">➕ Create</button>
     </div>
@@ -26,7 +26,7 @@
   <transition @before-enter="beforeEnter" @enter="enter" @leave="leave">
     <div id="dropdownMenu" v-if="isDropdownVisible"
       class="min-w-[13rem] shadow absolute z-10 bg-white divide-y divide-gray-100 border-1 border-blue-500 rounded-lg">
-      <div v-for="site in sites" :key="site.id" @click="selectItem(site)" class="text-sm text-gray-700"
+      <div v-for="site in sites" :key="site.site_name" @click="selectItem(site)" class="text-sm text-gray-700"
         aria-labelledby="dropdownDefaultButton">
         <a v-text="site.site_name"
           class="font-semibold cursor-pointer transition-all block px-4 py-2 hover:bg-gray-100"></a>
@@ -36,27 +36,28 @@
 
   <transition @before-enter="beforeEnter" @enter="enter" @leave="leave">
     <div v-if="showToolkit" class="mt-6 flex flex-wrap">
+      <p v-if="!selectedItem.managed" class="w-full px-2 text-xs text-gray-500">🔒 This site has a custom nginx config. Edit it in the file manager, under /etc/nginx/sites-enabled.</p>
       <div class="flex-col w-[201.6px] flex max-w-xs px-2 py-2">
         <div class="flex-row inline-block font-semibold">Site Name: </div>
         <div class="flex flex-nowrap">
           <input type="text" v-model="selectedItem.site_name"
             class="disabled:border-0 disabled:bg-white text-xs w-full py-2 px-3 flex-col mr-2 w-40 appearance-none border-b py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline"
-            id="name" :disabled="isDisabled">
+            id="name" :disabled="isLocked">
         </div>
       </div>
       <div class="flex-col w-[201.6px] flex max-w-xs px-2 py-2">
         <div class="flex-row font-semibold inline-block">Domains: </div>
-        <div v-for="(domain, index) in selectedItem.domains" :key="domain.id" class="flex-row flex">
-          <div class="flex flex-row flex-nowrap"><input v-model="domain"
+        <div v-for="(domain, index) in selectedItem.domains" :key="domain" class="flex-row flex">
+          <div class="flex flex-row flex-nowrap"><input :value="domain"
               class="disabled:border-0 disabled:bg-white flex text-xs w-full py-2 px-3 flex-col mr-2 w-40 appearance-none border-b py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline"
-              id="name" disabled></div><button @click="removeDomain(index)" class="flex-col text-xs w-4"
-            :hidden="isDisabled">✖</button>
+              disabled></div><button @click="removeDomain(index)" class="flex-col text-xs w-4"
+            :hidden="isLocked">✖</button>
         </div>
         <div class="flex-row flex">
           <input v-model="domainFeild"
             class="disabled:border-0 disabled:bg-white text-xs w-full py-2 px-3 flex-col mr-2 w-40 appearance-none border-b py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline"
-            id="domain" type="text" placeholder="example.com" :hidden="isDisabled"><button @click="addDomain"
-            class="text-white flex-col text-xs" :hidden="isDisabled">➕</button>
+            id="domain" type="text" placeholder="example.com" :hidden="isLocked"><button @click="addDomain"
+            class="text-white flex-col text-xs" :hidden="isLocked">➕</button>
         </div>
       </div>
       <div class="flex-col w-[201.6px] flex max-w-xs px-2 py-2">
@@ -64,19 +65,16 @@
 
         <div class="flex flex-col flex-nowrap"><input v-model="selectedItem.path"
             class="disabled:border-0 disabled: bg-white text-xs w-full py-2 px-3 flex-col mr-2 w-40 appearance-none border-b py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:shadow-outline"
-            id="path" :disabled="isDisabled"></div>
+            id="path" :disabled="isLocked"></div>
 
       </div>
       <div class="flex-row w-[201.6px] max-w-xs px-2 py-2">
-        <div class="font-semibold">PHP version: </div> <button type="button" v-text="selectedItem.php_version"
-          class="disabled:border-0 bg-white text-xs text-gray-700 py-2 px-4 border-b border-gray-200 outline-none"
-          :disabled="isDisabled" id="dropdownButton">
-          Select an option <div :hidden="isDisabled"><svg class="w-2.5 h-2.5 ms-3 inline" aria-hidden="true"
-              xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 10 6">
-              <path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                d="m1 1 4 4 4-4" />
-            </svg></div>
-        </button>
+        <div class="font-semibold">PHP version: </div> <select v-model="selectedItem.php_version"
+          class="bg-white text-xs text-gray-700 py-2 px-4 border-b border-gray-200 outline-none" :disabled="isLocked">
+          <option v-if="!phpVersions.includes(selectedItem.php_version)" :value="selectedItem.php_version"
+            v-text="selectedItem.php_version || 'None'"></option>
+          <option v-for="version in phpVersions" :key="version" :value="version" v-text="version"></option>
+        </select>
       </div>
     </div>
 </div>
@@ -93,73 +91,76 @@
           isDropdownVisible: false,
           selectedItem: {},
           sites: [],
+          phpVersions: [],
           isDisabled: true,
           showToolkit: false,
           siteNum: 1
         };
       },
+      computed: {
+        // Hand-written configs are shown, but only GoPanel's own can be edited
+        isLocked() {
+          return this.isDisabled || !this.selectedItem.managed;
+        }
+      },
       methods: {
         async fetchListItems() {
           try {
-            const response = await fetch('http://localhost:1337/api/list-sites', {
-              method: 'GET',
-              credentials: 'include' // Include credentials with the request
-            });
-
-            if (!response.ok) {
-              throw new Error('Network response was not ok');
-            }
-
-            const sites = await response.json();
-            if (sites !== null) {
-              this.sites = sites;
-            }
+            this.sites = await (await api('list-sites')).json();
+            this.phpVersions = await (await api('php-versions')).json();
           } catch (error) {
-            console.error('Error fetching the list items:', error);
+            notify(error.message, true);
           }
         },
         async saveSiteConf() {
-          // Prepare the data object
-          const data = this.sites;
-
+          this.addDomain(); // in case one was typed but not added
+          const name = this.selectedItem.site_name;
           try {
-            // Make the POST request using axios
-            const response = await axios.post('http://localhost:1337/api/write-siteconf', data, {
-              withCredentials: true // Include credentials with the request
-            });
-            console.log('Response:', response.data);
-
+            await postJSON('write-siteconf', this.sites);
           } catch (error) {
-            console.error('Error submitting form:', error);
-
+            // Stay in edit mode, so nothing that was typed is lost
+            notify(error.message, true);
+            return;
           }
-          this.fetchListItems();
-          this.disableTextField()
+          notify('Sites saved');
+          this.disableTextField();
+          await this.fetchListItems();
+          this.selectByName(name);
         },
         addSite() {
-          newSite = {
+          while (this.sites.some(site => site.site_name === "New site " + this.siteNum)) {
+            this.siteNum += 1;
+          }
+          const newSite = {
             site_name: "New site " + this.siteNum,
             domains: [],
             path: "",
-            php_version: "8.1"
+            php_version: this.phpVersions[this.phpVersions.length - 1] || "",
+            managed: true
           };
           this.sites.push(newSite);
-          this.siteNum += 1;
           this.selectItem(newSite);
           this.enableTextField();
         },
-        async removeSite() {
-          if (this.sites.length > 1) {
-            let siteToRemove = this.sites.indexOf(this.selectedItem);
-            this.sites.splice(siteToRemove, 1);
-            if (siteToRemove < (this.sites.length)) {
-              this.selectItem(this.sites[siteToRemove]);
-            } else {
-              this.selectItem(this.sites[siteToRemove - 1]);
-            }
-            this.enableTextField()
+        removeSite() {
+          const index = this.sites.indexOf(this.selectedItem);
+          if (index < 0) {
+            return;
           }
-
+          this.sites.splice(index, 1);
+          if (this.sites.length > 0) {
+            this.selectItem(this.sites[Math.min(index, this.sites.length - 1)]);
+          } else {
+            this.selectedItem = {};
+            this.showToolkit = false;
+          }
+          this.enableTextField();
+          notify('Site removed from the list. Press Save to apply.');
+        },
+        selectByName(name) {
+          const site = this.sites.find(site => site.site_name === name);
+          this.selectedItem = site || {};
+          this.showToolkit = !!site;
         },
         addDomain() {
           if (this.domainFeild.trim()) {
@@ -188,11 +189,9 @@
         async disableTextField() {
           this.isDisabled = true;
         },
-        async selectItem(site) {
+        selectItem(site) {
           this.selectedItem = site;
-          history.pushState(null, '', "/sites/" + this.selectedItem.site_name.replace(/ /g, '_'));
-
-
+          history.replaceState(null, '', "/sites/" + encodeURIComponent(site.site_name.replace(/ /g, '_')));
           this.isDropdownVisible = false;
           this.showToolkit = true;
         },
@@ -219,10 +218,9 @@
       async created() {
         await this.fetchListItems();
 
-        if (window.location.pathname.split("/")[2]) {
-          const siteNameFromPath = window.location.pathname.split("/")[2].replace(/_/g, ' ');
-          this.selectedItem = this.sites.find(obj => obj.site_name === window.location.pathname.split("/")[2].replace(/_/g, ' '));
-          this.showToolkit = true;
+        const name = window.location.pathname.split("/")[2];
+        if (name) {
+          this.selectByName(decodeURIComponent(name).replace(/_/g, ' '));
         }
       },
       mounted() {
@@ -234,4 +232,4 @@
       }
     });
 </script>
-{{ end }}
+{{ end }}

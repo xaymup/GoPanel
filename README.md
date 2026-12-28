@@ -8,6 +8,9 @@ GoPanel is a minimal server management panel written in Go. It is designed to su
 
 - **Minimal Authentication Flow**: Very simple secure access with OTP only to ensure that only authorized users can manage the server.
 - **Simple API Framework**: Provides a straightforward API for integration and automation.
+- **Sites**: Create and edit Nginx sites. Every change is checked with `nginx -t` and undone if Nginx rejects it. Configs you wrote yourself, or that certbot extended, are left alone.
+- **Redirects**: Send old paths to new URLs, for one domain or all of them.
+- **File Manager**: Browse, edit, upload, compress and extract files.
 - **EmbedFS**: The entire panel operates from a single binary, simplifying deployment and management.
 
 ## Getting Started
@@ -29,7 +32,7 @@ GoPanel is a minimal server management panel written in Go. It is designed to su
 2. **Build the Binary**:
 
     ```bash
-    go build -o gopanel cmd/gopanel/main.go
+    go build -o gopanel ./cmd/gopanel
     ```
 
 3. **Run GoPanel**:
@@ -38,19 +41,30 @@ GoPanel is a minimal server management panel written in Go. It is designed to su
     sudo ./gopanel
     ```
 
-### Testing
+### Development
 
-To test GoPanel, you can run it directly using the following command:
+Run the tests, or run the panel with templates loaded from `./web` on every request:
 
 ```bash
-sudo go run cmd/gopanel/main.go
+go test ./...
+sudo go run ./cmd/gopanel -development
 ```
 
 ### Usage
 
 1. Access the Panel: Open your web browser and navigate to http://localhost:8888.
 
-2. Authenticate: Use your 2FA authenticator to log in.
+2. Authenticate: On the first visit, scan the QR code with your 2FA authenticator. After that, log in with its codes. The secret is stored in `/etc/gopanel`; delete that file to set up a new authenticator.
+
+#### Remote servers
+
+The panel runs as root and listens on `127.0.0.1` only. To reach it on a remote server, use an SSH tunnel and open http://localhost:8888 on your own machine:
+
+```bash
+ssh -L 8888:localhost:8888 user@your-server
+```
+
+Use `-addr` to listen elsewhere, for example `-addr 0.0.0.0:8888`. GoPanel doesn't serve HTTPS itself, so only do this on a network you trust. Finish the setup first: until then, whoever opens the panel can claim it.
 
 ### Contributing
 
@@ -69,9 +83,3 @@ GoPanel is licensed under the MIT License. See the LICENSE file for more informa
 ### Contact
 
 For any questions or support, please reach out to hi@xaymup.me.
-
-
-
-
-
-

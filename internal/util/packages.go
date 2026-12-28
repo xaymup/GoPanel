@@ -1,60 +1,61 @@
 package util
 
-import ("log"
-
+import (
+	"fmt"
+	"log"
+	"slices"
+	"sync"
+	"sync/atomic"
 )
 
-var StackReady bool
+var stackPackages = []string{"nginx", "php-fpm", "mariadb-server", "cron"}
 
-func init (){
-	CheckIfStackReady()
+var (
+	stackReady atomic.Bool
+	installMu  sync.Mutex
+)
+
+func init() {
+	StackStatus()
 }
 
-func CheckIfInstalled(serviceName string) bool {
-	// Check if the software is installed.
-	err := pkgManager("check", serviceName)
-	if err == nil {
-		return true
-	} else {
-		return false
+// StackStatus reports which stack packages are installed, and refreshes what
+// CheckStack returns.
+func StackStatus() map[string]bool {
+	status := make(map[string]bool, len(stackPackages))
+	ready := true
+	for _, pkg := range stackPackages {
+		status[pkg] = packageInstalled(pkg)
+		ready = ready && status[pkg]
 	}
+	stackReady.Store(ready)
+	return status
 }
 
-func CheckAndInstallSoftware(packages []string) {
-	allowedPackages := map[string]struct{}{
-        "nginx":           {},
-        "mariadb-server":  {},
-        "php-fpm":      {},
-        "cron":            {},
-    }
-		for _, pkg := range packages {
-			if _, ok := allowedPackages[pkg]; ok {
-				if !CheckIfInstalled(pkg) {
-					err := pkgManager("install", pkg)
-					log.Printf("installing: %s \n", pkg)
-					if err != nil {
-						log.Printf("Error: %s", err)
-					}
-					} else {
-					log.Printf("%s is already installed.\n", pkg)
-				}
-			}  else {
-				log.Printf("%s is not in the allowed list.\n", pkg)
-			}
-		}
-		CheckIfStackReady();
-}
-
-func CheckIfStackReady () (bool) {
-	if CheckIfInstalled("nginx") && CheckIfInstalled("mariadb-server") && CheckIfInstalled("php-fpm") && CheckIfInstalled("cron") {
-		StackReady = true;
-		return true
-	} else {
-		return false
-	}
-}
-
-
+// CheckStack reports whether the whole stack was installed at the last check.
 func CheckStack() bool {
-	return StackReady
+	return stackReady.Load()
+}
+
+// CheckAndInstallSoftware installs the given stack packages where missing.
+func CheckAndInstallSoftware(packages []string) error {
+	for _, pkg := range packages {
+		if !slices.Contains(stackPackages, pkg) {
+			return fmt.Errorf("%q is not part of the stack", pkg)
+		}
+	}
+
+	installMu.Lock()
+	defer installMu.Unlock()
+	defer StackStatus()
+	for _, pkg := range packages {
+		if packageInstalled(pkg) {
+			continue
+		}
+		log.Println("Installing", pkg)
+		if err := installPackage(pkg); err != nil {
+			return err
+		}
+	}
+	return nil
 }

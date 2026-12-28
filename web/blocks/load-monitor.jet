@@ -55,13 +55,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Function to fetch data and update the chart
         function fetchDataAndUpdateChart() {
-            axios.get('http://localhost:1337/api/load', {withCredentials: true})
-                .then(response => {
-                    const data = response.data;
+            api('load')
+                .then(response => response.json())
+                .then(data => {
                     const series = [
-                        data.load1 * (data.cores), // Convert to percentage
-                        data.load5 * (data.cores), // Convert to percentage
-                        data.load15 * (data.cores) // Convert to percentage
+                        Math.round(data.load1 / data.cores * 100), // Convert to percentage
+                        Math.round(data.load5 / data.cores * 100), // Convert to percentage
+                        Math.round(data.load15 / data.cores * 100) // Convert to percentage
                     ];
 
                     // Update the chart series
@@ -80,4 +80,4 @@ document.addEventListener('DOMContentLoaded', () => {
         setInterval(fetchDataAndUpdateChart, 5000);
     });
 </script>
-{{ end }}
+{{ end }}

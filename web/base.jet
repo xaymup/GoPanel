@@ -3,11 +3,9 @@
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>GoPanel - {{yield title()}}</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
-    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/vue@2"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="/static/tailwind-3.4.17.js"></script>
+    <script src="/static/apexcharts-3.54.1.min.js"></script>
+    <script src="/static/vue-2.7.16.min.js"></script>
 </head>
   <script>
     tailwind.config = {
@@ -19,6 +17,39 @@
         },
       },
     }
+
+    // Shows a short message in the corner of the page.
+    function notify(message, isError) {
+      const toast = document.createElement('div');
+      toast.className = 'whitespace-pre-wrap break-words text-xs text-white rounded-lg shadow-lg px-4 py-3 mt-2 ' +
+        (isError ? 'bg-red-500' : 'bg-green-600');
+      toast.setAttribute('role', isError ? 'alert' : 'status');
+      toast.textContent = message;
+      document.getElementById('toasts').appendChild(toast);
+      setTimeout(() => toast.remove(), isError ? 10000 : 3000);
+    }
+
+    // Calls the panel's API. Throws an Error carrying the server's message when
+    // the request fails, and goes back to the login page if the session expired.
+    async function api(path, options) {
+      const response = await fetch('/api/' + path, options);
+      if (response.status === 401) {
+        window.location.reload();
+        return new Promise(() => {}); // the page is going away
+      }
+      if (!response.ok) {
+        throw new Error((await response.text()).trim() || response.statusText);
+      }
+      return response;
+    }
+
+    function postJSON(path, body) {
+      return api(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+    }
  </script>
 <body class="bg-gray-800 flex items-center justify-center min-h-screen">
     <div id="app" class="flex bg-white p-8 rounded-lg shadow-lg max-w-6xl">
@@ -26,6 +57,7 @@
         {{ end }}
     </div>
     <span class="absolute bottom-0 right-0 text-4xl font-bold text-gray-700 p-4">GoPanel 0.1 Beta</span>
+    <div id="toasts" class="fixed top-4 right-4 z-50 max-w-md"></div>
 </body>
 
-</html>
+</html>
