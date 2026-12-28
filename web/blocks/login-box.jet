@@ -30,7 +30,8 @@ document.querySelectorAll('input').forEach((input, index, inputs) => {
         }
     });
     input.addEventListener('focus', function() {
-        setTimeout(() => { this.select();}, 0);
+        // Selecting also focuses, so skip it if typing has already moved on
+        setTimeout(() => { if (document.activeElement === this) this.select(); }, 0);
     });
     input.addEventListener('input', (e) => {
         let value = e.target.value;
