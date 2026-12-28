@@ -1,5 +1,0 @@
-{{extends "../templates/view.jet"}}
-{{block title()}}Server{{end}}
-{{ block container() }}
-
-{{ end }}

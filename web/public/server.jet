@@ -1,0 +1,87 @@
+{{extends "../templates/view.jet"}}
+{{block title()}}Server{{end}}
+{{ block container() }}
+<div class="w-[50.4rem] ml-3">
+    <div class="flex justify-between items-center mb-4 text-gray-700">
+        <h1 class="font-semibold">Services</h1>
+        <button @click="refresh" class="text-xs">🔄 Refresh</button>
+    </div>
+    <div class="w-full bg-white rounded-lg shadow">
+        <table class="w-full table-fixed divide-y divide-gray-200 text-xs text-left">
+            <thead class="bg-gray-50 text-gray-500 uppercase tracking-wider">
+                <tr>
+                    <th scope="col" class="w-36 px-4 py-3 font-medium">Service</th>
+                    <th scope="col" class="w-36 px-4 py-3 font-medium">Status</th>
+                    <th scope="col" class="px-4 py-3 font-medium">Running since</th>
+                    <th scope="col" class="w-36 px-4 py-3 font-medium">Starts at boot</th>
+                    <th scope="col" class="w-32 px-4 py-3"></th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-200 text-gray-700">
+                <tr v-for="service in services" :key="service.unit">
+                    <td v-text="service.name" class="px-4 py-3 font-semibold"></td>
+                    <td v-text="status(service)" class="px-4 py-3"></td>
+                    <td v-text="service.since || '–'" class="px-4 py-3"></td>
+                    <td v-text="service.enabled ? 'Yes' : 'No'" class="px-4 py-3"></td>
+                    <td class="px-4 py-3">
+                        <button @click="restart(service)" :disabled="busy !== ''" class="whitespace-nowrap disabled:opacity-50"
+                            v-text="busy === service.unit ? '⏳ Working' : service.state === 'active' ? '🔁 Restart' : '▶️ Start'"></button>
+                    </td>
+                </tr>
+                <tr v-if="services.length === 0">
+                    <td colspan="5" v-text="loaded ? 'No services found' : 'Loading'" class="px-4 py-6 text-center text-gray-500"></td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    <p class="mt-4 text-xs text-gray-500">The Nginx and PHP configs are checked first. If one has an error, the service keeps running as it is.</p>
+</div>
+
+<script>
+    new Vue({
+        el: '#app',
+        data() {
+            return {
+                services: [],
+                loaded: false,
+                busy: ''
+            };
+        },
+        created() {
+            this.refresh();
+        },
+        methods: {
+            status(service) {
+                return {
+                    active: '🟢 Running',
+                    inactive: '⚪ Stopped',
+                    failed: '🔴 Failed'
+                }[service.state] || '🟡 ' + service.state;
+            },
+            async refresh() {
+                try {
+                    this.services = await (await api('list-services')).json();
+                } catch (error) {
+                    notify(error.message, true);
+                }
+                this.loaded = true;
+            },
+            async restart(service) {
+                const running = service.state === 'active';
+                if (running && !confirm(`Restart ${service.name}? Sites may be unavailable for a moment.`)) {
+                    return;
+                }
+                this.busy = service.unit;
+                try {
+                    await postJSON('restart-service', { unit: service.unit });
+                    notify(`${service.name} ${running ? 'restarted' : 'started'}`);
+                } catch (error) {
+                    notify(error.message, true);
+                }
+                await this.refresh();
+                this.busy = '';
+            }
+        }
+    });
+</script>
+{{ end }}

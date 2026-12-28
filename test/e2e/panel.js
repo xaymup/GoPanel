@@ -214,6 +214,41 @@ async function until(test, ms = 5000) {
     check('site permissions are fixed', message === 'Permissions fixed' && fs.statSync('/var/www/blog/index.html').uid === 33, message);
   });
 
+  await step('services', async () => {
+    const { execFileSync } = require('child_process');
+    const systemctl = (...args) => { try { return execFileSync('systemctl', args).toString().trim(); } catch (e) { return String(e.stdout).trim(); } };
+    const pid = unit => systemctl('show', '--property=MainPID', '--value', unit);
+    const rows = () => page.$$eval('tbody tr', rows => rows.map(r => r.innerText.replace(/\s+/g, ' ')));
+    const press = name => act(() => page.evaluate(name => {
+      [...document.querySelectorAll('tbody tr')].find(r => r.cells[0].textContent === name).querySelector('button').click();
+    }, name));
+    await open('/server');
+    const all = await rows();
+    check('services are running', all.length === 4 && all.every(r => r.includes('Running')), all);
+    await shot('server');
+
+    let before = pid('nginx');
+    let message = await press('Nginx');
+    check('nginx is restarted', message === 'Nginx restarted' && pid('nginx') !== before, message);
+    check('sites still work', await until(async () => (await site('blog.test', '/')).status === 200));
+
+    before = pid('nginx');
+    fs.writeFileSync('/etc/nginx/conf.d/broken.conf', 'nonsense;');
+    message = await press('Nginx');
+    fs.unlinkSync('/etc/nginx/conf.d/broken.conf');
+    check('broken config prevents a restart', /config has an error/.test(message) && pid('nginx') === before, message);
+
+    before = pid('php8.2-fpm');
+    message = await press('PHP 8.2');
+    check('PHP is restarted', message === 'PHP 8.2 restarted' && pid('php8.2-fpm') !== before, message);
+
+    systemctl('stop', 'cron');
+    await click('Refresh');
+    check('stopped service is shown', await until(async () => (await rows()).some(r => /^Cron.*Stopped/.test(r))), await rows());
+    message = await press('Cron');
+    check('stopped service is started', message === 'Cron started' && systemctl('is-active', 'cron') === 'active', message);
+  });
+
   await step('logs', async () => {
     await open('/logs');
     await page.select('select', '/var/log/nginx/My_blog_access.log');

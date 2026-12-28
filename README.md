@@ -16,6 +16,7 @@ GoPanel is a minimal server management panel written in Go. It is designed to su
 - **Redirects**: Send old paths to new URLs, for one domain or all of them.
 - **File Manager**: Browse, edit, upload, compress and extract files.
 - **Crons**: Schedule commands, and turn them on or off. Jobs are kept in `/etc/cron.d/gopanel`; other crontabs are left alone.
+- **Server**: See whether Nginx, PHP-FPM, MariaDB and cron are running, and restart them. Broken Nginx and PHP configs are caught first.
 - **Logs**: Read, filter and follow the Nginx, PHP-FPM, MariaDB and system logs.
 - **EmbedFS**: The entire panel operates from a single binary, simplifying deployment and management.
 

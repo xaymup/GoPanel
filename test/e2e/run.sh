@@ -5,14 +5,13 @@ if [ ! -f /.dockerenv ]; then
     echo "This changes nginx, cron and system files. Run it in the container only." >&2
     exit 1
 fi
-mkdir -p /out /run/php /var/www/blog /var/www/shop
+systemctl is-system-running --wait || systemctl --failed --no-pager
+systemctl is-active nginx php8.2-fpm mariadb cron
+
+mkdir -p /out /var/www/blog /var/www/shop
 echo '<h1>blog home</h1>' > /var/www/blog/index.html
 echo '<?php echo "php says ", 6 * 7;' > /var/www/blog/info.php
 echo '<h1>shop home</h1>' > /var/www/shop/index.html
-
-php-fpm8.2
-nginx
-cron
 
 # A config someone wrote by hand
 cat > /etc/nginx/sites-enabled/shop <<'CONF'
