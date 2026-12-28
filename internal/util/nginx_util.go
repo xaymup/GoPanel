@@ -48,6 +48,10 @@ var (
 	sitePathPattern   = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]+$`)
 	phpVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 	phpSocketPattern  = regexp.MustCompile(`php([0-9]+\.[0-9]+)-fpm\.sock`)
+
+	// The lines of a site that can be changed without regenerating it.
+	rootLine = regexp.MustCompile(`(?m)^([ \t]*root[ \t]+)([^;\n]+)(;)`)
+	phpLine  = regexp.MustCompile(`(?m)^([ \t]*fastcgi_pass[ \t]+unix:[^;\s]*/php)([0-9]+\.[0-9]+)(-fpm\.sock;)`)
 )
 
 type NginxSite struct {
@@ -59,6 +63,9 @@ type NginxSite struct {
 	// Managed is false for configs written or extended by hand (or by certbot).
 	// Regenerating those would lose what was added, so the panel won't.
 	Managed bool `json:"managed"`
+	// HTTPS is true for the panel's own sites after certbot extended them. Their
+	// root directory and PHP version can still be changed, in place.
+	HTTPS bool `json:"https"`
 	// Redirects reports whether the site loads the panel's redirects.
 	Redirects bool `json:"redirects"`
 }
@@ -119,8 +126,9 @@ func parseSiteConfig(name, content string) NginxSite {
 	}
 
 	site.Redirects = strings.Contains(content, redirectsInclude()) || strings.Contains(content, legacyInclude)
-	site.Managed = (strings.HasPrefix(content, managedMarker) || strings.Contains(content, legacyInclude)) &&
-		!strings.Contains(content, "ssl_certificate")
+	ours := strings.HasPrefix(content, managedMarker) || strings.Contains(content, legacyInclude)
+	site.HTTPS = ours && strings.Contains(content, "ssl_certificate")
+	site.Managed = ours && !site.HTTPS
 	return site
 }
 
@@ -227,6 +235,32 @@ server {
 `)
 }
 
+// editSite changes the root directory and PHP version of an existing config, and
+// leaves every other byte as it is.
+func editSite(old siteFile, site NginxSite) (string, error) {
+	if !slices.Equal(site.Domains, old.site.Domains) {
+		return "", fmt.Errorf("%s: its certificate is tied to its domains; change them with certbot and in %s", site.SiteName, old.path)
+	}
+	content := strings.ReplaceAll(old.content, legacyInclude, redirectsInclude())
+	for _, edit := range []struct {
+		line     *regexp.Regexp
+		from, to string
+	}{
+		{rootLine, old.site.Path, site.Path},
+		{phpLine, old.site.PHPVersion, site.PHPVersion},
+	} {
+		if edit.from == edit.to {
+			continue
+		}
+		found := edit.line.FindAllStringSubmatchIndex(content, -1)
+		if len(found) != 1 || content[found[0][4]:found[0][5]] != edit.from {
+			return "", fmt.Errorf("%s has a custom nginx config; edit %s in the file manager instead", site.SiteName, old.path)
+		}
+		content = content[:found[0][4]] + edit.to + content[found[0][5]:]
+	}
+	return content, nil
+}
+
 // WriteNginxConf makes the enabled sites match the given list. Only sites that
 // were added, changed or removed are touched.
 func WriteNginxConf(sites []NginxSite) error {
@@ -254,7 +288,7 @@ func WriteNginxConf(sites []NginxSite) error {
 		if exists && site.sameSettings(old.site) {
 			continue
 		}
-		if exists && !old.site.Managed {
+		if exists && !old.site.Managed && !old.site.HTTPS {
 			return fmt.Errorf("%s has a custom nginx config; edit %s in the file manager instead", site.SiteName, old.path)
 		}
 		if err := site.validate(); err != nil {
@@ -265,6 +299,11 @@ func WriteNginxConf(sites []NginxSite) error {
 			path = filepath.Join(nginxDir, strings.ReplaceAll(site.SiteName, " ", "_"))
 		}
 		content := renderSite(site)
+		if old.site.HTTPS {
+			if content, err = editSite(old, site); err != nil {
+				return err
+			}
+		}
 		changes[path] = &content
 	}
 

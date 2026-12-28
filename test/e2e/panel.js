@@ -316,15 +316,42 @@ async function until(test, ms = 5000) {
     await open('/sites/My_blog');
     const sites = await page.evaluate(async () => (await api('list-sites')).json());
     const blog = sites.find(s => s.site_name === 'My blog');
-    check('certbot site is read correctly', blog && !blog.managed && blog.redirects && blog.domains.join() === 'blog.test' &&
+    check('certbot site is read correctly', blog && !blog.managed && blog.https && blog.redirects && blog.domains.join() === 'blog.test' &&
       blog.path === '/var/www/blog' && blog.php_version === '8.2', blog);
-    check('certbot site is locked', (await text()).includes('custom nginx config'));
+    check('certbot site is explained', (await text()).includes('Certbot added HTTPS'));
+
+    // A second PHP version, which is really the first one
+    fs.symlinkSync('/run/php/php8.2-fpm.sock', '/run/php/php8.3-fpm.sock');
+    await open('/sites/My_blog');
+    await click('Edit');
+    await sleep(300);
+    check('name and domains are locked', await page.$eval('#name', e => e.disabled) && await page.$eval('#domain', e => e.hidden));
+    await fill('#path', '/var/www/shop');
+    await page.select('select', '8.3');
     await shot('sites-certbot');
+    let message = await act(() => click('Save'));
+    const edited = certbotConf.replace('root /var/www/blog;', 'root /var/www/shop;').replace('php8.2-fpm.sock', 'php8.3-fpm.sock');
+    check('root and PHP version are changed in place', message === 'Sites saved' && read(conf) === edited && edited !== certbotConf, message);
+    check('HTTPS serves the new root', await until(async () => (await secure('blog.test', '/')).text.includes('shop home')));
+    await click('Edit');
+    await sleep(300);
+    await fill('#path', '/var/www/blog');
+    message = await act(() => click('Save'));
+    check('HTTPS works with the other PHP version', message === 'Sites saved' && await until(works), message);
+    fs.writeFileSync('/etc/nginx/conf.d/broken.conf', 'nonsense;');
+    await click('Edit');
+    await sleep(300);
+    await page.select('select', '8.2');
+    message = await act(() => click('Save'));
+    check('rejected edit is rolled back', /nginx rejected/.test(message) && read(conf).includes('php8.3-fpm.sock'), message);
+    fs.unlinkSync('/etc/nginx/conf.d/broken.conf');
+    message = await act(() => click('Save'));
+    check('changing it back restores the file exactly', message === 'Sites saved' && await until(untouched), message);
 
     // Returns the panel's error, or '' if it accepted the list
     const save = list => page.evaluate(list => postJSON('write-siteconf', list).then(() => '', e => e.message), list);
-    let error = await save(sites.map(s => s === blog ? { ...s, path: '/var/www/shop' } : s));
-    check('editing it is refused', /custom nginx config/.test(error) && await untouched(), error);
+    let error = await save(sites.map(s => s === blog ? { ...s, domains: ['other.test'] } : s));
+    check('changing its domains is refused', /tied to its domains/.test(error) && await untouched(), error);
     error = await save(sites.filter(s => s !== blog));
     check('deleting it is refused', /custom nginx config/.test(error) && await untouched(), error);
 
@@ -341,7 +368,7 @@ async function until(test, ms = 5000) {
     check('certbot site is untouched by redirects', await untouched());
 
     await open('/server');
-    const message = await act(() => page.evaluate(() => document.querySelector('tbody button').click()));
+    message = await act(() => page.evaluate(() => document.querySelector('tbody button').click()));
     check('HTTPS survives an nginx restart', message === 'Nginx restarted' && await until(untouched), message);
   });
 

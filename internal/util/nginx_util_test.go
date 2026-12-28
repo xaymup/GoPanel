@@ -100,8 +100,53 @@ func TestCustomConfigsAreKept(t *testing.T) {
 
 func TestCertbotSitesAreNotRegenerated(t *testing.T) {
 	site := parseSiteConfig("My_blog", renderSite(blog)+"ssl_certificate /etc/letsencrypt/x; # managed by Certbot\n")
-	if site.Managed || !site.Redirects {
+	if site.Managed || !site.HTTPS || !site.Redirects {
 		t.Errorf("got %+v", site)
+	}
+}
+
+func TestCertbotSitesAreEditedInPlace(t *testing.T) {
+	fakeNginx(t)
+	path := filepath.Join(nginxDir, "My_blog")
+	original := strings.Replace(renderSite(blog), "    listen 80;\n", "", 1) +
+		"# root /not/this;\nserver {\n    listen 443 ssl; # managed by Certbot\n    ssl_certificate /etc/letsencrypt/x; # managed by Certbot\n}\n"
+	write(t, path, original)
+
+	edited := currentSites(t)
+	edited[0].Path, edited[0].PHPVersion = "/var/www/moved", "8.9"
+	if err := WriteNginxConf(edited); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(original, "root "+blog.Path+";", "root /var/www/moved;", 1)
+	want = strings.Replace(want, "php"+blog.PHPVersion+"-fpm", "php8.9-fpm", 1)
+	if got := read(t, path); got != want || got == original {
+		t.Errorf("unexpected config:\n%s", got)
+	}
+
+	for name, change := range map[string]func(*NginxSite){
+		"domains":   func(s *NginxSite) { s.Domains = []string{"other.example.com"} },
+		"injection": func(s *NginxSite) { s.Path = "/var/www; autoindex on" },
+	} {
+		sites := currentSites(t)
+		change(&sites[0])
+		if WriteNginxConf(sites) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if WriteNginxConf([]NginxSite{}) == nil {
+		t.Error("the site was deleted")
+	}
+	if read(t, path) != want {
+		t.Error("a refused change was written")
+	}
+
+	// With two roots it isn't clear which one to change
+	ambiguous := want + "server {\n    root /var/www/moved;\n}\n"
+	write(t, path, ambiguous)
+	sites := currentSites(t)
+	sites[0].Path = "/var/www/again"
+	if WriteNginxConf(sites) == nil || read(t, path) != ambiguous {
+		t.Error("an ambiguous config was edited")
 	}
 }
 

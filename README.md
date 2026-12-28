@@ -12,7 +12,7 @@ GoPanel is a minimal server management panel written in Go. It is designed to su
 
 - **Minimal Authentication Flow**: Very simple secure access with OTP only to ensure that only authorized users can manage the server.
 - **Simple API Framework**: Provides a straightforward API for integration and automation.
-- **Sites**: Create and edit Nginx sites. Every change is checked with `nginx -t` and undone if Nginx rejects it. Configs you wrote yourself, or that certbot extended, are left alone.
+- **Sites**: Create and edit Nginx sites. Every change is checked with `nginx -t` and undone if Nginx rejects it. Configs you wrote yourself are left alone. On sites that certbot extended you can still change the root directory and PHP version; the rest of the file stays as it is.
 - **Redirects**: Send old paths to new URLs, for one domain or all of them.
 - **File Manager**: Browse, edit, upload, compress and extract files.
 - **Crons**: Schedule commands, and turn them on or off. Jobs are kept in `/etc/cron.d/gopanel`; other crontabs are left alone.
