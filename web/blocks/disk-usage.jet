@@ -18,6 +18,7 @@ document.addEventListener('DOMContentLoaded', () => {
             type: 'donut',
             height: '65%'
         },
+        series: [0, 100],
         labels: ['Used', 'Free'],
         tooltip: {
             enabled: false

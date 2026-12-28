@@ -13,8 +13,10 @@ document.addEventListener('DOMContentLoaded', () => {
         // Define the chart options
         const options = {
     chart: {
-        type: 'radialBar'
+        type: 'radialBar',
+        height: '70%'
     },
+    series: [0, 0, 0],
     labels: ['1 min', '5 min', '15 min'],
     plotOptions: {
         radialBar: {

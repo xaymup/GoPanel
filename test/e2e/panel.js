@@ -110,7 +110,10 @@ async function until(test, ms = 5000) {
 
   await step('dashboard', async () => {
     await sleep(6000);
-    check('charts are drawn', (await page.$$('.apexcharts-canvas svg')).length === 3);
+    const spills = await page.$$eval('#loadBar, #diskBar, #memoryBar', bars => bars.filter(bar =>
+      bar.getBoundingClientRect().bottom > bar.parentElement.getBoundingClientRect().bottom).map(bar => bar.id));
+    check('widgets fit their cards', spills.length === 0, spills);
+    check('charts are drawn', (await page.$$('.apexcharts-canvas > svg')).length === 3);
     check('numbers are loaded', /Load average/.test(await text()) && /Used/.test(await text()));
     await shot('dashboard');
   });
@@ -187,6 +190,7 @@ async function until(test, ms = 5000) {
     await shot('files-menu');
     await click('Edit');
     await page.waitForSelector('#editor');
+    await sleep(500);
     await shot('files-editor');
     await page.focus('#editor');
     await page.keyboard.type('edited ');
