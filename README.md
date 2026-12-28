@@ -2,7 +2,11 @@
 
 GoPanel is a minimal server management panel written in Go. It is designed to support LEMP (Linux, Nginx, MySQL/MariaDB, PHP) stacks and provides a streamlined solution for managing servers.
 
-![image](https://github.com/user-attachments/assets/688534cf-b5e1-4f98-8d3a-c9aece815289)
+![The dashboard, with system load, disk and memory use](docs/screenshots/dashboard.png)
+
+| Sites | Redirects | Logs |
+| --- | --- | --- |
+| ![The settings of a site](docs/screenshots/sites.png) | ![A list of redirects](docs/screenshots/redirects.png) | ![A site's access log](docs/screenshots/logs.png) |
 
 ## Features
 
