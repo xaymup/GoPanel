@@ -10,6 +10,7 @@ FROM debian:bookworm
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     systemd systemd-sysv nginx php-fpm mariadb-server cron \
+    certbot python3-certbot-nginx openssl \
     chromium nodejs npm fonts-inter fonts-noto-color-emoji ca-certificates
 WORKDIR /e2e
 RUN npm init -y >/dev/null && npm install --no-audit --no-fund puppeteer-core@23 jsqr@1.4.0 pngjs@7

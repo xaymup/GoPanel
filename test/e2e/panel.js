@@ -5,6 +5,8 @@ const { PNG } = require('pngjs');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
+const { execFileSync } = require('child_process');
 
 const URL = 'http://localhost:8888';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -29,7 +31,10 @@ function totp(secret) {
 
 function get(url, host) {
   return new Promise((resolve, reject) => {
-    http.get(url, { family: 4, headers: host ? { Host: host } : {} }, res => {
+    const options = { family: 4, headers: host ? { Host: host } : {} };
+    // The certificate in this test is self-signed
+    if (url.startsWith('https:')) Object.assign(options, { servername: host, rejectUnauthorized: false, agent: false });
+    (url.startsWith('https:') ? https : http).get(url, options, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
       res.on('end', () => {
@@ -40,6 +45,7 @@ function get(url, host) {
   });
 }
 const site = (host, path) => get('http://127.0.0.1' + path, host);
+const secure = (host, path) => get('https://127.0.0.1' + path, host);
 
 async function until(test, ms = 5000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) {
@@ -215,7 +221,6 @@ async function until(test, ms = 5000) {
   });
 
   await step('services', async () => {
-    const { execFileSync } = require('child_process');
     const systemctl = (...args) => { try { return execFileSync('systemctl', args).toString().trim(); } catch (e) { return String(e.stdout).trim(); } };
     const pid = unit => systemctl('show', '--property=MainPID', '--value', unit);
     const rows = () => page.$$eval('tbody tr', rows => rows.map(r => r.innerText.replace(/\s+/g, ' ')));
@@ -288,6 +293,56 @@ async function until(test, ms = 5000) {
     check('cron runs the job', await until(() => /^\d{4}-\d\d-\d\d\n$/.test(read('/tmp/cron-ran')), 130000));
     message = await act(() => click('Delete'));
     check('cron job is deleted', !read('/etc/cron.d/gopanel').includes('cron-ran'), message);
+  });
+
+  await step('certbot', async () => {
+    const conf = '/etc/nginx/sites-enabled/My_blog';
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '30', '-subj', '/CN=blog.test',
+      '-addext', 'subjectAltName=DNS:blog.test', '-keyout', '/etc/ssl/blog.key', '-out', '/etc/ssl/blog.crt'], { stdio: 'pipe' });
+    // The real certbot edits the site the panel made; only the certificate is our own
+    execFileSync('certbot', ['install', '--nginx', '--non-interactive', '-d', 'blog.test', '--redirect',
+      '--cert-path', '/etc/ssl/blog.crt', '--fullchain-path', '/etc/ssl/blog.crt', '--key-path', '/etc/ssl/blog.key'], { stdio: 'pipe' });
+    const certbotConf = read(conf);
+    fs.writeFileSync('/out/certbot-site.conf', certbotConf);
+    const works = async () => {
+      const [home, php, plain] = [await secure('blog.test', '/'), await secure('blog.test', '/info.php'), await site('blog.test', '/')];
+      return home.text.includes('blog home') && php.text.includes('php says 42') &&
+        plain.status === 301 && plain.location === 'https://blog.test/';
+    };
+    const untouched = async () => read(conf) === certbotConf && await works();
+    check('certbot changed the site', certbotConf.includes('managed by Certbot') && certbotConf.includes('ssl_certificate'));
+    check('HTTPS works', await until(works));
+
+    await open('/sites/My_blog');
+    const sites = await page.evaluate(async () => (await api('list-sites')).json());
+    const blog = sites.find(s => s.site_name === 'My blog');
+    check('certbot site is read correctly', blog && !blog.managed && blog.redirects && blog.domains.join() === 'blog.test' &&
+      blog.path === '/var/www/blog' && blog.php_version === '8.2', blog);
+    check('certbot site is locked', (await text()).includes('custom nginx config'));
+    await shot('sites-certbot');
+
+    // Returns the panel's error, or '' if it accepted the list
+    const save = list => page.evaluate(list => postJSON('write-siteconf', list).then(() => '', e => e.message), list);
+    let error = await save(sites.map(s => s === blog ? { ...s, path: '/var/www/shop' } : s));
+    check('editing it is refused', /custom nginx config/.test(error) && await untouched(), error);
+    error = await save(sites.filter(s => s !== blog));
+    check('deleting it is refused', /custom nginx config/.test(error) && await untouched(), error);
+
+    error = await save([...sites, { site_name: 'Second', domains: ['second.test'], path: '/var/www/shop', php_version: '8.2', managed: true }]);
+    check('another site can be added', error === '' && await until(async () => (await site('second.test', '/')).text.includes('shop home')), error);
+    check('certbot site is untouched by that', await untouched());
+
+    await open('/redirects');
+    const list = await page.evaluate(async () => (await api('list-redirects')).json());
+    error = await page.evaluate(list => postJSON('write-redirects', list).then(() => '', e => e.message),
+      [...list, { domain: 'blog.test', from: '/after-certbot', to: '/info.php', status: 302 }]);
+    const r = await until(async () => { const r = await secure('blog.test', '/after-certbot'); return r.status === 302 && r; });
+    check('redirects work over HTTPS', error === '' && r && r.location === 'https://blog.test/info.php', r || error);
+    check('certbot site is untouched by redirects', await untouched());
+
+    await open('/server');
+    const message = await act(() => page.evaluate(() => document.querySelector('tbody button').click()));
+    check('HTTPS survives an nginx restart', message === 'Nginx restarted' && await until(untouched), message);
   });
 
   await step('logout', async () => {
