@@ -1,5 +1,6 @@
 #!/bin/sh
-# Starts the stack and the panel inside the container, then runs the browser test.
+# Starts the panel inside the container, then runs a browser test: panel.js, or
+# install.js when called with "install".
 set -eu
 if [ ! -f /.dockerenv ]; then
     echo "This changes nginx, cron and system files. Run it in the container only." >&2
@@ -11,6 +12,12 @@ for _ in $(seq 60); do
     sleep 1
 done
 systemctl is-system-running --wait || systemctl --failed --no-pager
+mkdir -p /out
+if [ "${1:-}" = install ]; then
+    gopanel > /out/panel.log 2>&1 &
+    exec node install.js
+fi
+
 systemctl is-active nginx php8.2-fpm mariadb cron
 
 mkdir -p /out /var/www/blog /var/www/shop

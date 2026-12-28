@@ -13,7 +13,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Unit tests and image build
-        run: docker build --progress=plain -t gopanel-e2e -f test/e2e/Dockerfile .
+        run: docker build --progress=plain --target stack -t gopanel-e2e -f test/e2e/Dockerfile .
       - name: Use the panel in a browser
         # Privileged so that systemd can boot. The machine is thrown away afterwards.
         run: |
@@ -26,4 +26,26 @@ jobs:
         if: always()
         with:
           name: panel
+          path: out
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Unit tests and image build
+        run: docker build --progress=plain --target fresh -t gopanel-fresh -f test/e2e/Dockerfile .
+      - name: Set up a new server with the panel
+        # Unlike the other test this one needs the network, to download packages.
+        run: |
+          docker run -d --name gopanel-fresh --privileged --tmpfs /run --tmpfs /run/lock gopanel-fresh
+          docker exec gopanel-fresh sh run.sh install
+      - name: Collect screenshots
+        if: always()
+        run: docker cp gopanel-fresh:/out ./out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: install
           path: out
