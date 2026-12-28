@@ -29,7 +29,7 @@ function totp(secret) {
 
 function get(url, host) {
   return new Promise((resolve, reject) => {
-    http.get(url, { headers: host ? { Host: host } : {} }, res => {
+    http.get(url, { family: 4, headers: host ? { Host: host } : {} }, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
       res.on('end', () => {
