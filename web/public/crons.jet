@@ -1,5 +1,126 @@
 {{extends "../templates/view.jet"}}
 {{block title()}}Crons{{end}}
 {{ block container() }}
+<div class="w-[50.4rem] ml-3">
+    <form @submit.prevent="addJob" class="flex items-end text-xs text-gray-700 mb-2">
+        <label class="font-semibold mr-3">When
+            <select v-model="preset" class="block w-40 mt-1 py-2 px-2 bg-white font-normal border-b outline-none">
+                <option v-for="option in presets" :key="option.value" :value="option.value" v-text="option.label"></option>
+                <option value="">Custom</option>
+            </select>
+        </label>
+        <label v-if="!preset" class="font-semibold mr-3">Schedule
+            <input v-model.trim="custom" required placeholder="0 3 * * 1-5" class="block w-32 mt-1 py-2 px-3 font-normal font-mono border-b outline-none">
+        </label>
+        <label class="font-semibold mr-3">Run as
+            <input v-model.trim="user" required class="block w-24 mt-1 py-2 px-3 font-normal border-b outline-none">
+        </label>
+        <label class="font-semibold mr-3 flex-1">Command
+            <input v-model.trim="command" required maxlength="900" placeholder="php /var/www/example/wp-cron.php" class="block w-full mt-1 py-2 px-3 font-normal font-mono border-b outline-none">
+        </label>
+        <button type="submit" :disabled="saving" class="py-2 whitespace-nowrap disabled:opacity-50">➕ Add</button>
+    </form>
+    <p class="mb-6 text-xs text-gray-500">Times use the server's time zone. Custom schedules are: minute, hour, day of month, month, day of week.</p>
 
+    <div class="w-full max-h-96 overflow-y-auto bg-white rounded-lg shadow">
+        <table class="w-full table-fixed divide-y divide-gray-200 text-xs text-left">
+            <thead class="bg-gray-50 text-gray-500 uppercase tracking-wider">
+                <tr>
+                    <th scope="col" class="w-20 px-4 py-3 font-medium">Active</th>
+                    <th scope="col" class="w-40 px-4 py-3 font-medium">When</th>
+                    <th scope="col" class="w-28 px-4 py-3 font-medium">Run as</th>
+                    <th scope="col" class="px-4 py-3 font-medium">Command</th>
+                    <th scope="col" class="w-24 px-4 py-3"></th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-200 text-gray-700">
+                <tr v-for="(job, index) in jobs" :key="index" :class="job.enabled ? '' : 'text-gray-400'">
+                    <td class="px-4 py-3"><input type="checkbox" :checked="job.enabled" :disabled="saving" @click.prevent="toggleJob(index)" :aria-label="'Active: ' + job.command"></td>
+                    <td v-text="describe(job.schedule)" :title="job.schedule" class="px-4 py-3 break-words"></td>
+                    <td v-text="job.user" class="px-4 py-3 break-words"></td>
+                    <td v-text="job.command" class="px-4 py-3 break-words font-mono"></td>
+                    <td class="px-4 py-3"><button @click="removeJob(index)" :disabled="saving" class="whitespace-nowrap disabled:opacity-50">✖ Delete</button></td>
+                </tr>
+                <tr v-if="jobs.length === 0">
+                    <td colspan="5" class="px-4 py-6 text-center text-gray-500">No cron jobs yet</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    <p class="mt-4 text-xs text-gray-500">Only jobs added here are listed. Jobs in other crontabs keep running as usual.</p>
+</div>
+
+<script>
+    new Vue({
+        el: '#app',
+        data() {
+            return {
+                presets: [
+                    { value: '* * * * *', label: 'Every minute' },
+                    { value: '*/5 * * * *', label: 'Every 5 minutes' },
+                    { value: '*/15 * * * *', label: 'Every 15 minutes' },
+                    { value: '@hourly', label: 'Every hour' },
+                    { value: '@daily', label: 'Daily at midnight' },
+                    { value: '@weekly', label: 'Sundays at midnight' },
+                    { value: '@monthly', label: 'First of the month' },
+                    { value: '@reboot', label: 'At startup' }
+                ],
+                preset: '@daily',
+                custom: '',
+                user: 'www-data',
+                command: '',
+                jobs: [],
+                loaded: false,
+                saving: false
+            };
+        },
+        async created() {
+            try {
+                this.jobs = await (await api('list-crons')).json();
+                this.loaded = true;
+            } catch (error) {
+                notify(error.message, true);
+            }
+        },
+        methods: {
+            describe(schedule) {
+                const preset = this.presets.find(option => option.value === schedule);
+                return preset ? preset.label : schedule;
+            },
+            async save(jobs, message) {
+                // Saving replaces the whole list, so it has to be known first
+                if (!this.loaded) {
+                    notify('The existing jobs could not be loaded, so nothing was saved', true);
+                    return false;
+                }
+                this.saving = true;
+                try {
+                    this.jobs = await (await postJSON('write-crons', jobs)).json();
+                    notify(message);
+                    return true;
+                } catch (error) {
+                    notify(error.message, true);
+                    return false;
+                } finally {
+                    this.saving = false;
+                }
+            },
+            async addJob() {
+                const job = { schedule: this.preset || this.custom, user: this.user, command: this.command, enabled: true };
+                if (await this.save([...this.jobs, job], 'Cron job added')) {
+                    this.command = '';
+                }
+            },
+            toggleJob(index) {
+                const jobs = this.jobs.map((job, i) => i === index ? { ...job, enabled: !job.enabled } : job);
+                this.save(jobs, jobs[index].enabled ? 'Cron job turned on' : 'Cron job turned off');
+            },
+            removeJob(index) {
+                if (confirm(`Delete this cron job?\n\n${this.jobs[index].command}`)) {
+                    this.save(this.jobs.filter((_, i) => i !== index), 'Cron job deleted');
+                }
+            }
+        }
+    });
+</script>
 {{ end }}

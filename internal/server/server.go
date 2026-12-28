@@ -36,6 +36,8 @@ func Routes() http.Handler {
 	api.HandleFunc("/api/php-versions", util.ListPHPVersions)
 	api.HandleFunc("/api/list-redirects", util.ListRedirects)
 	api.HandleFunc("/api/write-redirects", util.WriteRedirects)
+	api.HandleFunc("/api/list-crons", util.ListCronJobs)
+	api.HandleFunc("/api/write-crons", util.WriteCronJobs)
 	api.HandleFunc("/api/list-logs", util.ListLogs)
 	api.HandleFunc("/api/read-log", util.ReadLog)
 	api.HandleFunc("/api/list-files", util.ListFiles)
