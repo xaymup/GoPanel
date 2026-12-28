@@ -25,8 +25,13 @@ func FrontendHandler(w http.ResponseWriter, r *http.Request) {
 	default:
 		// Only the first path segment picks the page: /sites/example -> sites
 		name, _, _ = strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-		if name == "" {
+		switch name {
+		case "":
 			name = "home"
+		case "install", "account", "login":
+			// Done already, and only shown by the cases above
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
 		}
 	}
 

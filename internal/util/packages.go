@@ -48,6 +48,13 @@ func CheckAndInstallSoftware(packages []string) error {
 	installMu.Lock()
 	defer installMu.Unlock()
 	defer StackStatus()
+	if !slices.ContainsFunc(packages, func(pkg string) bool { return !packageInstalled(pkg) }) {
+		return nil
+	}
+	// Not fatal: one unreachable repository doesn't have to matter.
+	if err := updatePackageLists(); err != nil {
+		log.Println("Updating the package lists failed:", err)
+	}
 	for _, pkg := range packages {
 		if packageInstalled(pkg) {
 			continue

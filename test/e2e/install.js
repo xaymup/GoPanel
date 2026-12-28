@@ -44,7 +44,7 @@ const active = unit => { try { execFileSync('systemctl', ['is-active', '--quiet'
     await page.click('#install-button');
     const message = await until(toast, 120000);
     await shot('install-failed');
-    check('failure is explained', /nginx/.test(message) && message.length < 1000, message);
+    check('failure is explained', /no installation candidate|Unable to locate/.test(message) && message.length < 300, message);
     check('installing can be tried again', await until(() => page.$eval('#install-button', e => !e.disabled)));
     fs.renameSync('/root/debian.sources', sources);
   });
