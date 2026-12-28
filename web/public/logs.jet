@@ -1,5 +1,119 @@
 {{extends "../templates/view.jet"}}
 {{block title()}}Logs{{end}}
 {{ block container() }}
+<div class="w-[50.4rem] ml-3">
+    <div class="flex items-end text-xs text-gray-700 mb-4">
+        <label class="font-semibold mr-3 flex-1">Log
+            <select v-model="path" @change="open" class="block w-full mt-1 py-2 px-2 bg-white font-normal border-b outline-none">
+                <option v-if="logs.length === 0" value="">No logs found</option>
+                <option v-for="log in logs" :key="log.path" :value="log.path" v-text="log.path + ' (' + log.size + ', ' + log.modified + ')'"></option>
+            </select>
+        </label>
+        <label class="font-semibold mr-3">Lines
+            <select v-model.number="count" @change="open" class="block mt-1 py-2 px-2 bg-white font-normal border-b outline-none">
+                <option :value="100">100</option>
+                <option :value="500">500</option>
+                <option :value="2000">2000</option>
+            </select>
+        </label>
+        <label class="font-semibold mr-3">Filter
+            <input v-model="filter" placeholder="404" class="block w-36 mt-1 py-2 px-3 font-normal border-b outline-none">
+        </label>
+        <label class="mr-3 py-2 whitespace-nowrap"><input type="checkbox" v-model="follow"> Follow</label>
+        <button @click="refresh" class="py-2 whitespace-nowrap">🔄 Refresh</button>
+    </div>
+    <pre ref="output" v-text="output" tabindex="0" aria-label="Log contents" class="w-full h-96 overflow-auto bg-gray-800 text-gray-100 text-xs font-mono rounded-lg shadow p-4"></pre>
+    <p v-text="summary" class="mt-2 text-xs text-gray-500"></p>
+</div>
 
+<script>
+    new Vue({
+        el: '#app',
+        data() {
+            return {
+                logs: [],
+                path: '',
+                count: 100,
+                filter: '',
+                follow: false,
+                lines: [],
+                timer: null
+            };
+        },
+        computed: {
+            matching() {
+                const text = this.filter.toLowerCase();
+                return this.lines.filter(line => line.toLowerCase().includes(text));
+            },
+            output() {
+                if (this.matching.length > 0) {
+                    return this.matching.join('\n');
+                }
+                return this.lines.length > 0 ? 'No lines match the filter' : 'Nothing logged yet';
+            },
+            summary() {
+                return this.filter
+                    ? `${this.matching.length} of the last ${this.lines.length} lines match`
+                    : `Last ${this.lines.length} lines, newest at the bottom`;
+            }
+        },
+        watch: {
+            follow(on) {
+                clearInterval(this.timer);
+                if (on) {
+                    this.load();
+                    this.timer = setInterval(this.load, 5000);
+                }
+            }
+        },
+        async created() {
+            await this.refresh();
+        },
+        methods: {
+            async refresh() {
+                try {
+                    this.logs = await (await api('list-logs')).json();
+                } catch (error) {
+                    notify(error.message, true);
+                    return;
+                }
+                if (!this.logs.some(log => log.path === this.path)) {
+                    this.path = this.logs.length > 0 ? this.logs[0].path : '';
+                    this.lines = [];
+                }
+                await this.load();
+            },
+            open() {
+                this.lines = [];
+                this.load();
+            },
+            async load() {
+                const path = this.path;
+                const count = this.count;
+                if (!path) {
+                    return;
+                }
+                try {
+                    const response = await api(`read-log?path=${encodeURIComponent(path)}&lines=${count}`);
+                    const lines = await response.json();
+                    // Another log may have been picked in the meantime
+                    if (path !== this.path || count !== this.count) {
+                        return;
+                    }
+                    // Stay at the bottom, unless the reader has scrolled up
+                    const box = this.$refs.output;
+                    const atBottom = this.lines.length === 0 || box.scrollHeight - box.scrollTop - box.clientHeight < 20;
+                    this.lines = lines;
+                    await this.$nextTick();
+                    if (atBottom) {
+                        this.$refs.output.scrollTop = this.$refs.output.scrollHeight;
+                    }
+                } catch (error) {
+                    this.follow = false;
+                    notify(error.message, true);
+                }
+            }
+        }
+    });
+</script>
 {{ end }}

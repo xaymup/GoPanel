@@ -11,6 +11,7 @@ GoPanel is a minimal server management panel written in Go. It is designed to su
 - **Sites**: Create and edit Nginx sites. Every change is checked with `nginx -t` and undone if Nginx rejects it. Configs you wrote yourself, or that certbot extended, are left alone.
 - **Redirects**: Send old paths to new URLs, for one domain or all of them.
 - **File Manager**: Browse, edit, upload, compress and extract files.
+- **Logs**: Read, filter and follow the Nginx, PHP-FPM, MariaDB and system logs.
 - **EmbedFS**: The entire panel operates from a single binary, simplifying deployment and management.
 
 ## Getting Started
