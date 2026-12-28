@@ -5,6 +5,11 @@ if [ ! -f /.dockerenv ]; then
     echo "This changes nginx, cron and system files. Run it in the container only." >&2
     exit 1
 fi
+# systemd needs a moment before it answers at all
+for _ in $(seq 60); do
+    systemctl list-units >/dev/null 2>&1 && break
+    sleep 1
+done
 systemctl is-system-running --wait || systemctl --failed --no-pager
 systemctl is-active nginx php8.2-fpm mariadb cron
 
