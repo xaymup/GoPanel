@@ -22,7 +22,7 @@
                     <a href="/logs" class="transition-all block px-4 p-1 text-lg hover:bg-gray-300 rounded">📜 Logs</a>
                 </li>
                 <li>
-                    <a href="/server-managment" class="transition-all block px-4 p-1 text-lg hover:bg-gray-300 rounded">🛠️ Server Management</a>
+                    <a href="/server-managment" class="transition-all block px-4 p-1 text-lg hover:bg-gray-300 rounded">🛠️ Server</a>
                 </li>
                 <li>
                     <a href="#" class="transition-all block px-4 p-1 text-lg hover:bg-gray-300 rounded" onclick="logout(); return false;">👋 Logout</a>

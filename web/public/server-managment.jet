@@ -1,5 +1,5 @@
 {{extends "../templates/view.jet"}}
-{{block title()}}Server Management{{end}}
+{{block title()}}Server{{end}}
 {{ block container() }}
 
 {{ end }}
