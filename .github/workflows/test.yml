@@ -1,0 +1,26 @@
+name: Test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  panel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Unit tests and image build
+        run: docker build --progress=plain -t gopanel-e2e -f test/e2e/Dockerfile .
+      - name: Use the panel in a browser
+        run: docker run --name gopanel-e2e --network none --init gopanel-e2e
+      - name: Collect screenshots
+        if: always()
+        run: docker cp gopanel-e2e:/out ./out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: panel
+          path: out
